@@ -27,6 +27,8 @@ def choose_route(prompt: str, config: HybridConfig, route: str = "auto") -> str:
         if route not in FORCED_ROUTES:
             raise PolicyError(f"route must be auto, ollama, unsloth, or cloud; got {route!r}")
         return route
+    if config.local_first:
+        return config.local_backend
     if _needs_cloud(prompt, config):
         return "cloud"
     return config.local_backend

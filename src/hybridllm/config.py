@@ -38,9 +38,12 @@ class HybridConfig:
     modelfile: str
     max_local_chars: int
     cues: tuple[str, ...]
+    local_first: bool
+    max_completion_tokens: int
     ollama_timeout_s: int
     cloud_timeout_s: int
     status_timeout_s: int
+    route_deadline_s: int
 
     @property
     def cloud_configured(self) -> bool:
@@ -156,13 +159,20 @@ def load_config(path: Path | str | None = None) -> HybridConfig:
         modelfile=_require_str(paths, "modelfile", "paths"),
         max_local_chars=max_local_chars,
         cues=tuple(cues),
+        local_first=_optional_bool(policy, "local_first", "policy", False),
+        max_completion_tokens=_optional_positive_int(
+            policy, "max_completion_tokens", "policy", 256
+        ),
         ollama_timeout_s=_optional_positive_int(
-            timeouts, "ollama_seconds", "timeouts", 120
+            timeouts, "ollama_seconds", "timeouts", 75
         ),
         cloud_timeout_s=_optional_positive_int(
-            timeouts, "cloud_seconds", "timeouts", 120
+            timeouts, "cloud_seconds", "timeouts", 45
         ),
         status_timeout_s=_optional_positive_int(
             timeouts, "status_seconds", "timeouts", 8
+        ),
+        route_deadline_s=_optional_positive_int(
+            timeouts, "route_deadline_seconds", "timeouts", 90
         ),
     )

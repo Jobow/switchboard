@@ -158,36 +158,35 @@ Only one local server holds the GPU.
 
 This PC has a GeForce 940M, compute capability 5.0, 4 GB VRAM, driver 582.78. Unsloth can load the 4-bit model. Generation fails in bitsandbytes (`named symbol not found` in `ops.cu`). Keep the Unsloth server stopped and route through Ollama. The exported GGUF is registered as `qwen2.5:3b-hybrid`. Use `qwen2.5:3b` or `qwen2.5:3b-hybrid` for the live check.
 
-## Cursor MCP
+## Prompting (no Cursor)
 
-Cursor starts the local router MCP from `.venv`:
+With Ollama running and Unsloth stopped.
 
-```json
-{
-  "mcpServers": {
-    "hybridllm": {
-      "command": "C:\\Users\\Job\\Documents\\GitHub\\hybridllm\\.venv\\Scripts\\python.exe",
-      "args": ["-m", "hybridllm.mcp_server"],
-      "cwd": "C:\\Users\\Job\\Documents\\GitHub\\hybridllm"
-    }
-  }
-}
-```
-
-Tools: `router_status` and `route_prompt`. Unsloth is not exposed. The cloud key stays in `.env`.
-
-## One prompt
-
-With Ollama running and Unsloth stopped:
+### Web UI
 
 ```powershell
-.\.venv\Scripts\hybridllm.exe once --route ollama "What is 2+2?"
+.\.venv\Scripts\hybridllm.exe serve
 ```
 
-The command prints JSON with `response`, `prompt_tokens`, `completion_tokens`, and `latency_ms`, and appends the same fields to `data/runs/runs-YYYYMMDD.jsonl`.
+Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/), type a prompt, Send.
 
-Live row from this PC on 16 Dec 2026, 12:53 Europe/Budapest:
+### CLI
 
-```json
-{"response": "2 + 2 equals 4.", "route": "ollama", "local_backend": "ollama", "model": "qwen2.5:3b", "prompt_tokens": 36, "completion_tokens": 9, "latency_ms": 17326.156799999808, "escalation_skipped": "cloud_unconfigured", "prompt": "What is 2+2?", "logged_at": "2026-12-16T11:53:08.390432+00:00"}
+```powershell
+.\scripts\prompt.ps1 "What is 2+2?"
+.\.venv\Scripts\hlm.exe "What is 2+2?"
+.\.venv\Scripts\hlm.exe once --json "What is 2+2?"
+.\.venv\Scripts\hlm.exe chat
 ```
+
+Human output is the answer plus a routing footer. Use `--json` for machine JSON. Runs append to `data/runs/runs-YYYYMMDD.jsonl`.
+
+### Policy knobs
+
+In `config/hybrid.toml`:
+
+- `local_first = true` — auto route stays on the local backend (temporary expansion of local scope)
+- `max_completion_tokens = 256` — bounds Ollama `num_predict` / cloud `max_tokens`
+- `route_deadline_seconds = 90` — wall-clock budget for primary + fallback
+
+Cloud remains available as a forced `--route cloud` or as failure fallback when `HYBRID_CLOUD_API_KEY` is set. The MCP-era tree is preserved on GitHub `main` / tag `mcp-baseline`.

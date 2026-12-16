@@ -29,11 +29,14 @@ datasets = "data/datasets"
 modelfile = "models/Modelfile"
 
 [timeouts]
-ollama_seconds = 120
-cloud_seconds = 120
+ollama_seconds = 75
+cloud_seconds = 45
 status_seconds = 8
+route_deadline_seconds = 90
 
 [policy]
+local_first = true
+max_completion_tokens = 256
 max_local_chars = 1200
 cues = [
   "step by step",

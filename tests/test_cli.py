@@ -57,20 +57,24 @@ def test_doctor_reports_ollama_up_and_unsloth_down(
     assert "qwen2.5:3b" in captured.out
 
 
-def test_once_prints_response_tokens_and_latency(
+def _ollama_chat_ok() -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "model": "qwen2.5:3b",
+            "message": {"role": "assistant", "content": "4"},
+            "prompt_eval_count": 8,
+            "eval_count": 1,
+        },
+    )
+
+
+def test_once_prints_human_reply(
     config, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == OLLAMA_CHAT
-        return httpx.Response(
-            200,
-            json={
-                "model": "qwen2.5:3b",
-                "message": {"role": "assistant", "content": "4"},
-                "prompt_eval_count": 8,
-                "eval_count": 1,
-            },
-        )
+        return _ollama_chat_ok()
 
     code = main(
         ["once", "What is 2+2?"],
@@ -80,12 +84,46 @@ def test_once_prints_response_tokens_and_latency(
     )
     captured = capsys.readouterr()
     assert code == 0
+    assert captured.out.startswith("4\n")
+    assert "Routing: ollama, qwen2.5:3b" in captured.out
+    assert "Tokens: prompt 8, completion 1" in captured.out
+
+
+def test_once_json_flag_prints_machine_json(
+    config, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _ollama_chat_ok()
+
+    code = main(
+        ["once", "--json", "What is 2+2?"],
+        config=config,
+        http_client=_client(handler),
+        runs_dir=tmp_path,
+    )
+    captured = capsys.readouterr()
+    assert code == 0
     payload = json.loads(captured.out)
     assert payload["response"] == "4"
     assert payload["prompt_tokens"] == 8
-    assert payload["completion_tokens"] == 1
-    assert isinstance(payload["latency_ms"], (int, float))
     assert payload["route"] == "ollama"
+
+
+def test_bare_prompt_dispatches_to_once(
+    config, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _ollama_chat_ok()
+
+    code = main(
+        ["What is 2+2?"],
+        config=config,
+        http_client=_client(handler),
+        runs_dir=tmp_path,
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    assert captured.out.startswith("4\n")
 
 
 def test_once_down_server_names_start_command(
@@ -126,7 +164,7 @@ def test_batch_routes_each_jsonl_prompt(
         )
 
     code = main(
-        ["batch", str(prompts)],
+        ["batch", "--json", str(prompts)],
         config=config,
         http_client=_client(handler),
         runs_dir=tmp_path / "runs",
@@ -172,15 +210,7 @@ def test_local_stop_unloads_configured_model(config, capsys: pytest.CaptureFixtu
 def test_serve_route_returns_success_envelope(config) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == OLLAMA_CHAT
-        return httpx.Response(
-            200,
-            json={
-                "model": "qwen2.5:3b",
-                "message": {"role": "assistant", "content": "4"},
-                "prompt_eval_count": 8,
-                "eval_count": 1,
-            },
-        )
+        return _ollama_chat_ok()
 
     app = create_app(config=config, http_client=_client(handler))
     response = TestClient(app).post("/route", json={"prompt": "What is 2+2?"})
@@ -191,4 +221,38 @@ def test_serve_route_returns_success_envelope(config) -> None:
     assert body["data"]["response"] == "4"
     assert body["data"]["prompt_tokens"] == 8
     assert body["data"]["completion_tokens"] == 1
+
+
+def test_serve_root_returns_chat_html(config) -> None:
+    app = create_app(config=config, http_client=_client(lambda request: httpx.Response(404)))
+    response = TestClient(app).get("/")
+    assert response.status_code == 200
+    assert "text/html" in response.headers["content-type"]
+    assert "hybridllm" in response.text
+    assert 'id="prompt"' in response.text
+
+
+def test_chat_route_switch_and_exit(
+    config, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from io import StringIO
+
+    from hybridllm.cli import cmd_chat
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _ollama_chat_ok()
+
+    stdin = StringIO("/route ollama\nWhat is 2+2?\n/exit\n")
+    stdout = StringIO()
+    code = cmd_chat(
+        config,
+        _client(handler),
+        tmp_path,
+        input_stream=stdin,
+        output_stream=stdout,
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "route set to ollama" in stdout.getvalue()
+    assert captured.out.startswith("4\n")
 

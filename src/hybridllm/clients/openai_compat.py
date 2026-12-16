@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
 
 from hybridllm.result import BackendResult, ClientError
+from hybridllm.system_prompt import SYSTEM_PROMPT
 
 
 def models_url(base_url: str) -> str:
@@ -23,6 +26,10 @@ def chat_completions_url(base_url: str) -> str:
     return f"{base}/v1/chat/completions"
 
 
+def _is_connect_failure(exc: BaseException) -> bool:
+    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+
+
 def chat(
     client: httpx.Client,
     *,
@@ -31,23 +38,39 @@ def chat(
     prompt: str,
     api_key: str = "",
     timeout: float = 120.0,
+    max_completion_tokens: int = 256,
+    system_prompt: str = SYSTEM_PROMPT,
 ) -> BackendResult:
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    messages: list[dict[str, str]] = []
+    if system_prompt.strip():
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
     payload = {
         "model": model,
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": messages,
+        "max_tokens": max_completion_tokens,
     }
     url = chat_completions_url(base_url)
-    try:
-        response = client.post(url, json=payload, headers=headers, timeout=timeout)
-        response.raise_for_status()
-        data = response.json()
-    except httpx.HTTPError as exc:
-        raise ClientError(f"openai-compatible chat failed: {exc}") from exc
-    except ValueError as exc:
-        raise ClientError("openai-compatible chat returned invalid JSON") from exc
+    last_exc: Exception | None = None
+    data: Any = None
+    for attempt in range(2):
+        try:
+            response = client.post(url, json=payload, headers=headers, timeout=timeout)
+            response.raise_for_status()
+            data = response.json()
+            break
+        except httpx.HTTPError as exc:
+            last_exc = exc
+            if attempt == 0 and _is_connect_failure(exc):
+                continue
+            raise ClientError(f"openai-compatible chat failed: {exc}") from exc
+        except ValueError as exc:
+            raise ClientError("openai-compatible chat returned invalid JSON") from exc
+    else:
+        raise ClientError(f"openai-compatible chat failed: {last_exc}") from last_exc
 
     choices = data.get("choices") if isinstance(data, dict) else None
     first = choices[0] if isinstance(choices, list) and choices else None

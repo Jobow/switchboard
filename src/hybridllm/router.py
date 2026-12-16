@@ -19,6 +19,8 @@ START_COMMANDS = {
     "unsloth": "Run hybridllm local stop, then python -m hybridllm.unsloth_serve from .venv-unsloth",
 }
 
+DEADLINE_FLOOR_S = 2.0
+
 
 class RouterError(RuntimeError):
     """Raised when routing cannot produce a model response."""
@@ -46,13 +48,28 @@ def _other_side(target: str) -> str | None:
     return None
 
 
+def _remaining_timeout(
+    target: str,
+    config: HybridConfig,
+    *,
+    deadline_at: float,
+    min_remaining: float,
+) -> float:
+    remaining = deadline_at - time.perf_counter()
+    if remaining < min_remaining:
+        raise RouterError(f"route deadline exceeded before calling {target}")
+    return min(_timeout_for(target, config), remaining)
+
+
 def _call_target(
     target: str,
     prompt: str,
     config: HybridConfig,
     client: httpx.Client,
+    *,
+    timeout: float,
 ) -> BackendResult:
-    timeout = _timeout_for(target, config)
+    max_tokens = config.max_completion_tokens
     if target == "ollama":
         return ollama.chat(
             client,
@@ -60,6 +77,7 @@ def _call_target(
             model=config.ollama_model,
             prompt=prompt,
             timeout=timeout,
+            max_completion_tokens=max_tokens,
         )
     if target == "unsloth":
         return openai_compat.chat(
@@ -68,6 +86,7 @@ def _call_target(
             model=config.unsloth_model,
             prompt=prompt,
             timeout=timeout,
+            max_completion_tokens=max_tokens,
         )
     if target == "cloud":
         if not config.cloud_configured:
@@ -79,6 +98,7 @@ def _call_target(
             prompt=prompt,
             api_key=config.cloud_api_key,
             timeout=timeout,
+            max_completion_tokens=max_tokens,
         )
     raise RouterError(f"unknown route target: {target}")
 
@@ -89,6 +109,24 @@ def _down_error(target: str, cause: Exception, config: HybridConfig) -> RouterEr
     if target == "cloud":
         return RouterError(f"cloud is unavailable. ({detail})")
     return RouterError(f"{target} is unavailable. {command}. ({detail})")
+
+
+def _try_call(
+    target: str,
+    prompt: str,
+    settings: HybridConfig,
+    client: httpx.Client,
+    *,
+    deadline_at: float,
+    min_remaining: float,
+) -> BackendResult:
+    timeout = _remaining_timeout(
+        target,
+        settings,
+        deadline_at=deadline_at,
+        min_remaining=min_remaining,
+    )
+    return _call_target(target, prompt, settings, client, timeout=timeout)
 
 
 def route_prompt(
@@ -112,19 +150,34 @@ def route_prompt(
     client = http_client if http_client is not None else httpx.Client()
     log_dir = Path(runs_dir) if runs_dir is not None else _repo_root() / settings.runs_dir
     started = time.perf_counter()
+    deadline_at = started + float(settings.route_deadline_s)
     used = chosen
     failed_side: str | None = None
     fallback = False
     try:
         try:
-            backend = _call_target(chosen, prompt, settings, client)
+            backend = _try_call(
+                chosen,
+                prompt,
+                settings,
+                client,
+                deadline_at=deadline_at,
+                min_remaining=0.05,
+            )
         except Exception as first_exc:
             other = _other_side(chosen)
             can_fallback = other == "ollama" or (
                 other == "cloud" and settings.cloud_configured
             )
-            if not can_fallback or other is None:
-                error = _down_error(chosen, first_exc, settings)
+            deadline_hit = isinstance(first_exc, RouterError) and (
+                "route deadline exceeded" in str(first_exc)
+            )
+            if deadline_hit or not can_fallback or other is None:
+                error = (
+                    first_exc
+                    if isinstance(first_exc, RouterError)
+                    else _down_error(chosen, first_exc, settings)
+                )
                 append_failure(
                     runs_dir=log_dir,
                     prompt=prompt,
@@ -136,7 +189,14 @@ def route_prompt(
                 )
                 raise error from first_exc
             try:
-                backend = _call_target(other, prompt, settings, client)
+                backend = _try_call(
+                    other,
+                    prompt,
+                    settings,
+                    client,
+                    deadline_at=deadline_at,
+                    min_remaining=DEADLINE_FLOOR_S,
+                )
             except Exception as second_exc:
                 error = RouterError(
                     f"{chosen} failed, then {other} failed. "

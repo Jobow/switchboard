@@ -1,9 +1,0 @@
-{
-  "mcpServers": {
-    "hybridllm": {
-      "command": "C:\\Users\\Job\\Documents\\GitHub\\hybridllm\\.venv\\Scripts\\python.exe",
-      "args": ["-m", "hybridllm.mcp_server"],
-      "cwd": "C:\\Users\\Job\\Documents\\GitHub\\hybridllm"
-    }
-  }
-}

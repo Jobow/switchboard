@@ -23,9 +23,12 @@ def test_load_committed_config_defaults_to_ollama(monkeypatch: pytest.MonkeyPatc
     assert config.cloud_model == "gemini-4-hydrogen"
     assert config.cloud_api_key == ""
     assert config.cloud_configured is False
-    assert config.ollama_timeout_s == 120
-    assert config.cloud_timeout_s == 120
+    assert config.local_first is True
+    assert config.max_completion_tokens == 256
+    assert config.ollama_timeout_s == 75
+    assert config.cloud_timeout_s == 45
     assert config.status_timeout_s == 8
+    assert config.route_deadline_s == 90
 
 
 def test_cloud_key_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:

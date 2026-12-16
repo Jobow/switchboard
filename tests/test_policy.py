@@ -20,17 +20,29 @@ def test_easy_prompt_stays_on_local_backend(config) -> None:
     assert choose_route("What is 2+2?", config) == "ollama"
 
 
-def test_long_prompt_goes_to_cloud(config) -> None:
-    prompt = "a" * (config.max_local_chars + 1)
-    assert choose_route(prompt, config) == "cloud"
+def test_local_first_keeps_hard_prompts_local(config) -> None:
+    long_prompt = "a" * (config.max_local_chars + 1)
+    assert config.local_first is True
+    assert choose_route(long_prompt, config) == "ollama"
+    assert choose_route("Please review this:\n```python\nprint(1)\n```", config) == "ollama"
+    assert choose_route("Compare these two sorting methods.", config) == "ollama"
 
 
-def test_code_fence_goes_to_cloud(config) -> None:
-    prompt = "Please review this:\n```python\nprint(1)\n```"
-    assert choose_route(prompt, config) == "cloud"
-
-
-def test_reasoning_cue_goes_to_cloud(config) -> None:
+def test_without_local_first_escalates_hard_prompts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
+    toml = tmp_path / "hybrid.toml"
+    text = HYBRID_TOML.read_text(encoding="utf-8").replace(
+        "local_first = true",
+        "local_first = false",
+        1,
+    )
+    toml.write_text(text, encoding="utf-8")
+    config = load_config(toml)
+    long_prompt = "a" * (config.max_local_chars + 1)
+    assert choose_route(long_prompt, config) == "cloud"
+    assert choose_route("Please review this:\n```python\nprint(1)\n```", config) == "cloud"
     assert choose_route("Compare these two sorting methods.", config) == "cloud"
 
 

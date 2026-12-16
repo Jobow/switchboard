@@ -63,6 +63,10 @@ def test_ollama_fake_http_writes_jsonl_with_tokens_and_latency(
         payload = json.loads(request.content.decode("utf-8"))
         assert payload["stream"] is False
         assert payload["model"] == "qwen2.5:3b"
+        assert payload["options"]["num_predict"] == config.max_completion_tokens
+        roles = [message["role"] for message in payload["messages"]]
+        assert roles[0] == "system"
+        assert roles[-1] == "user"
         return httpx.Response(200, json=_ollama_ok("4"))
 
     result = route_prompt(
@@ -191,6 +195,7 @@ def test_cloud_failure_falls_back_to_ollama_when_key_is_set(
 
     result = route_prompt(
         "Compare these two sorting methods.",
+        route="cloud",
         config=config,
         http_client=_client(handler),
         runs_dir=tmp_path,
@@ -221,3 +226,39 @@ def test_local_failure_without_cloud_key_names_start_command(
             http_client=_client(handler),
             runs_dir=tmp_path,
         )
+
+
+def test_deadline_skips_fallback_when_budget_exhausted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    import hybridllm.router as router_mod
+
+    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "test-key")
+    config = replace(
+        load_config(HYBRID_TOML),
+        route_deadline_s=10,
+        ollama_timeout_s=30,
+        cloud_timeout_s=30,
+    )
+    # start, primary remaining, after primary fail, fallback remaining check
+    ticks = iter([100.0, 100.0, 100.5, 109.0])
+    monkeypatch.setattr(router_mod.time, "perf_counter", lambda: next(ticks))
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if str(request.url) == OLLAMA_CHAT:
+            raise httpx.ConnectError("connection refused", request=request)
+        return httpx.Response(200, json=_openai_ok("late"))
+
+    with pytest.raises(RouterError, match="deadline|failed"):
+        route_prompt(
+            "What is 2+2?",
+            config=config,
+            http_client=_client(handler),
+            runs_dir=tmp_path,
+        )
+    assert CLOUD_CHAT not in calls
+    assert OLLAMA_CHAT in calls

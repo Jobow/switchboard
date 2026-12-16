@@ -6,17 +6,21 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Sequence, TextIO
 
 import httpx
 
 from hybridllm.clients import ollama
 from hybridllm.config import HybridConfig, load_config
+from hybridllm.format_reply import format_route_reply
 from hybridllm.result import ClientError
 from hybridllm.router import RouterError, route_prompt
 from hybridllm.serve import create_app
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+COMMANDS = frozenset(
+    {"doctor", "once", "batch", "serve", "chat", "models", "local"}
+)
 
 
 def _probe_ollama(client: httpx.Client, config: HybridConfig) -> tuple[bool, str]:
@@ -38,8 +42,22 @@ def _probe_unsloth(client: httpx.Client, config: HybridConfig) -> tuple[bool, st
     return True, "reachable"
 
 
-def _print_result(result_dict: dict[str, Any]) -> None:
+def _print_json(result_dict: dict[str, Any]) -> None:
     print(json.dumps(result_dict, ensure_ascii=False))
+
+
+def _print_human(result: Any) -> None:
+    print(
+        format_route_reply(
+            answer=result.response,
+            route=result.route,
+            model=result.model,
+            prompt_tokens=result.prompt_tokens,
+            completion_tokens=result.completion_tokens,
+            latency_ms=result.latency_ms,
+            failed_side=result.failed_side,
+        )
+    )
 
 
 def cmd_doctor(config: HybridConfig, client: httpx.Client) -> int:
@@ -57,6 +75,8 @@ def cmd_once(
     config: HybridConfig,
     client: httpx.Client,
     runs_dir: Path | None,
+    *,
+    as_json: bool = False,
 ) -> int:
     try:
         result = route_prompt(
@@ -69,7 +89,10 @@ def cmd_once(
     except (RouterError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
-    _print_result(result.as_dict())
+    if as_json:
+        _print_json(result.as_dict())
+    else:
+        _print_human(result)
     return 0
 
 
@@ -79,6 +102,8 @@ def cmd_batch(
     config: HybridConfig,
     client: httpx.Client,
     runs_dir: Path | None,
+    *,
+    as_json: bool = False,
 ) -> int:
     if not path.is_file():
         print(f"batch file not found: {path}", file=sys.stderr)
@@ -92,7 +117,9 @@ def cmd_batch(
             prompt = payload["prompt"] if isinstance(payload, dict) else str(payload)
         except (json.JSONDecodeError, KeyError, TypeError):
             prompt = line
-        code = cmd_once(str(prompt), route, config, client, runs_dir)
+        code = cmd_once(
+            str(prompt), route, config, client, runs_dir, as_json=as_json
+        )
         if code != 0:
             print(f"batch failed at line {line_no}", file=sys.stderr)
             exit_code = code
@@ -104,6 +131,49 @@ def cmd_serve(config: HybridConfig, client: httpx.Client) -> int:
 
     app = create_app(config=config, http_client=client)
     uvicorn.run(app, host=config.router_host, port=config.router_port)
+    return 0
+
+
+def cmd_chat(
+    config: HybridConfig,
+    client: httpx.Client,
+    runs_dir: Path | None,
+    *,
+    route: str = "auto",
+    input_stream: TextIO | None = None,
+    output_stream: TextIO | None = None,
+) -> int:
+    stdin = input_stream if input_stream is not None else sys.stdin
+    stdout = output_stream if output_stream is not None else sys.stdout
+    current_route = route
+    print(
+        "hybridllm chat — empty line or /exit to quit; /route auto|ollama|cloud",
+        file=stdout,
+    )
+    while True:
+        try:
+            line = stdin.readline()
+        except KeyboardInterrupt:
+            print("", file=stdout)
+            return 0
+        if line == "":
+            return 0
+        prompt = line.rstrip("\r\n")
+        if not prompt.strip() or prompt.strip() in {"/exit", "/quit"}:
+            return 0
+        if prompt.startswith("/route"):
+            parts = prompt.split(maxsplit=1)
+            if len(parts) != 2 or parts[1] not in {"auto", "ollama", "cloud", "unsloth"}:
+                print("usage: /route auto|ollama|cloud", file=stdout)
+                continue
+            current_route = parts[1]
+            print(f"route set to {current_route}", file=stdout)
+            continue
+        code = cmd_once(
+            prompt, current_route, config, client, runs_dir, as_json=False
+        )
+        if code != 0:
+            continue
     return 0
 
 
@@ -140,6 +210,14 @@ def cmd_local_stop(config: HybridConfig, client: httpx.Client) -> int:
     return 0
 
 
+def _normalize_argv(argv: list[str]) -> list[str]:
+    if not argv:
+        return argv
+    if argv[0] in COMMANDS or argv[0].startswith("-"):
+        return argv
+    return ["once", *argv]
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="hybridllm")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -149,12 +227,17 @@ def _build_parser() -> argparse.ArgumentParser:
     once = sub.add_parser("once", help="Route one prompt")
     once.add_argument("prompt")
     once.add_argument("--route", default="auto", choices=["auto", "ollama", "unsloth", "cloud"])
+    once.add_argument("--json", action="store_true", help="Print machine JSON")
 
     batch = sub.add_parser("batch", help="Route prompts from a JSONL file")
     batch.add_argument("path")
     batch.add_argument("--route", default="auto", choices=["auto", "ollama", "unsloth", "cloud"])
+    batch.add_argument("--json", action="store_true", help="Print machine JSON")
 
-    sub.add_parser("serve", help="Serve POST /route")
+    sub.add_parser("serve", help="Serve chat UI and POST /route")
+
+    chat = sub.add_parser("chat", help="Interactive prompt loop")
+    chat.add_argument("--route", default="auto", choices=["auto", "ollama", "unsloth", "cloud"])
 
     models = sub.add_parser("models", help="Ollama model commands")
     models_sub = models.add_subparsers(dest="models_command", required=True)
@@ -173,8 +256,9 @@ def main(
     http_client: httpx.Client | None = None,
     runs_dir: Path | str | None = None,
 ) -> int:
+    raw = list(argv) if argv is not None else sys.argv[1:]
     parser = _build_parser()
-    args = parser.parse_args(list(argv) if argv is not None else None)
+    args = parser.parse_args(_normalize_argv(raw))
     settings = config if config is not None else load_config()
     owns_client = http_client is None
     client = http_client if http_client is not None else httpx.Client()
@@ -183,11 +267,29 @@ def main(
         if args.command == "doctor":
             return cmd_doctor(settings, client)
         if args.command == "once":
-            return cmd_once(args.prompt, args.route, settings, client, log_dir)
+            return cmd_once(
+                args.prompt,
+                args.route,
+                settings,
+                client,
+                log_dir,
+                as_json=bool(args.json),
+            )
         if args.command == "batch":
-            return cmd_batch(Path(args.path), args.route, settings, client, log_dir)
+            return cmd_batch(
+                Path(args.path),
+                args.route,
+                settings,
+                client,
+                log_dir,
+                as_json=bool(args.json),
+            )
         if args.command == "serve":
             return cmd_serve(settings, client)
+        if args.command == "chat":
+            return cmd_chat(
+                settings, client, log_dir, route=args.route
+            )
         if args.command == "models" and args.models_command == "register":
             return cmd_models_register(settings, client)
         if args.command == "local" and args.local_command == "stop":

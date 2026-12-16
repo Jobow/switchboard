@@ -9,10 +9,15 @@ from typing import Any
 import httpx
 
 from hybridllm.result import BackendResult, ClientError
+from hybridllm.system_prompt import SYSTEM_PROMPT
 
 
 def _url(base_url: str, path: str) -> str:
     return f"{base_url.rstrip('/')}{path}"
+
+
+def _is_connect_failure(exc: BaseException) -> bool:
+    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
 
 
 def chat(
@@ -22,20 +27,37 @@ def chat(
     model: str,
     prompt: str,
     timeout: float = 120.0,
+    max_completion_tokens: int = 256,
+    system_prompt: str = SYSTEM_PROMPT,
 ) -> BackendResult:
+    messages: list[dict[str, str]] = []
+    if system_prompt.strip():
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
     payload = {
         "model": model,
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": messages,
         "stream": False,
+        "options": {"num_predict": max_completion_tokens},
     }
-    try:
-        response = client.post(_url(base_url, "/api/chat"), json=payload, timeout=timeout)
-        response.raise_for_status()
-        data = response.json()
-    except httpx.HTTPError as exc:
-        raise ClientError(f"ollama chat failed: {exc}") from exc
-    except ValueError as exc:
-        raise ClientError("ollama chat returned invalid JSON") from exc
+    url = _url(base_url, "/api/chat")
+    last_exc: Exception | None = None
+    data: Any = None
+    for attempt in range(2):
+        try:
+            response = client.post(url, json=payload, timeout=timeout)
+            response.raise_for_status()
+            data = response.json()
+            break
+        except httpx.HTTPError as exc:
+            last_exc = exc
+            if attempt == 0 and _is_connect_failure(exc):
+                continue
+            raise ClientError(f"ollama chat failed: {exc}") from exc
+        except ValueError as exc:
+            raise ClientError("ollama chat returned invalid JSON") from exc
+    else:
+        raise ClientError(f"ollama chat failed: {last_exc}") from last_exc
 
     message = data.get("message") if isinstance(data, dict) else None
     content = message.get("content") if isinstance(message, dict) else None
