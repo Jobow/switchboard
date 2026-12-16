@@ -1,0 +1,223 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from hybridllm.config import load_config
+from hybridllm.router import RouterError, route_prompt
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+HYBRID_TOML = REPO_ROOT / "config" / "hybrid.toml"
+
+OLLAMA_CHAT = "http://127.0.0.1:11434/api/chat"
+UNSLOTH_CHAT = "http://127.0.0.1:8008/v1/chat/completions"
+CLOUD_CHAT = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+
+
+def _ollama_ok(content: str = "4") -> dict:
+    return {
+        "model": "qwen2.5:3b",
+        "message": {"role": "assistant", "content": content},
+        "prompt_eval_count": 8,
+        "eval_count": 1,
+    }
+
+
+def _openai_ok(content: str = "cloud-4") -> dict:
+    return {
+        "model": "gemini-4-hydrogen",
+        "choices": [{"message": {"role": "assistant", "content": content}}],
+        "usage": {"prompt_tokens": 11, "completion_tokens": 2},
+    }
+
+
+def _client(handler) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+@pytest.fixture
+def config(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
+    return load_config(HYBRID_TOML)
+
+
+def _read_last_row(runs_dir: Path) -> dict:
+    files = sorted(runs_dir.glob("*.jsonl"))
+    assert files, "expected a JSONL run log"
+    lines = files[-1].read_text(encoding="utf-8").strip().splitlines()
+    assert lines, "expected at least one JSONL row"
+    return json.loads(lines[-1])
+
+
+def test_ollama_fake_http_writes_jsonl_with_tokens_and_latency(
+    config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == OLLAMA_CHAT
+        payload = json.loads(request.content.decode("utf-8"))
+        assert payload["stream"] is False
+        assert payload["model"] == "qwen2.5:3b"
+        return httpx.Response(200, json=_ollama_ok("4"))
+
+    result = route_prompt(
+        "What is 2+2?",
+        config=config,
+        http_client=_client(handler),
+        runs_dir=tmp_path,
+    )
+    assert result.response == "4"
+    assert result.route == "ollama"
+    assert result.local_backend == "ollama"
+    assert result.prompt_tokens == 8
+    assert result.completion_tokens == 1
+    assert isinstance(result.latency_ms, (int, float))
+    assert result.latency_ms >= 0
+
+    row = _read_last_row(tmp_path)
+    assert row["response"] == "4"
+    assert isinstance(row["prompt_tokens"], int)
+    assert isinstance(row["completion_tokens"], int)
+    assert isinstance(row["latency_ms"], (int, float))
+    assert row["local_backend"] == "ollama"
+
+
+def test_unsloth_fake_http_maps_openai_usage(
+    config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == UNSLOTH_CHAT
+        return httpx.Response(200, json=_openai_ok("unsloth-4"))
+
+    result = route_prompt(
+        "What is 2+2?",
+        route="unsloth",
+        config=config,
+        http_client=_client(handler),
+        runs_dir=tmp_path,
+    )
+    assert result.response == "unsloth-4"
+    assert result.route == "unsloth"
+    assert result.prompt_tokens == 11
+    assert result.completion_tokens == 2
+    row = _read_last_row(tmp_path)
+    assert row["response"] == "unsloth-4"
+    assert row["prompt_tokens"] == 11
+    assert row["completion_tokens"] == 2
+
+
+def test_missing_cloud_key_skips_escalation_and_stays_local(
+    config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
+    called: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.append(str(request.url))
+        assert str(request.url) == OLLAMA_CHAT
+        return httpx.Response(200, json=_ollama_ok("local-hard"))
+
+    result = route_prompt(
+        "Compare these two sorting methods.",
+        config=config,
+        http_client=_client(handler),
+        runs_dir=tmp_path,
+    )
+    assert called == [OLLAMA_CHAT]
+    assert result.route == "ollama"
+    assert result.response == "local-hard"
+    assert result.escalation_skipped == "cloud_unconfigured"
+    row = _read_last_row(tmp_path)
+    assert row["escalation_skipped"] == "cloud_unconfigured"
+    assert row["response"] == "local-hard"
+
+
+def test_local_failure_falls_back_to_cloud_when_key_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "test-key")
+    config = load_config(HYBRID_TOML)
+    called: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.append(str(request.url))
+        if str(request.url) == OLLAMA_CHAT:
+            return httpx.Response(503, json={"error": "unavailable"})
+        assert str(request.url) == CLOUD_CHAT
+        assert request.headers.get("Authorization") == "Bearer test-key"
+        return httpx.Response(200, json=_openai_ok("cloud-fallback"))
+
+    result = route_prompt(
+        "What is 2+2?",
+        config=config,
+        http_client=_client(handler),
+        runs_dir=tmp_path,
+    )
+    assert called == [OLLAMA_CHAT, CLOUD_CHAT]
+    assert result.route == "cloud"
+    assert result.response == "cloud-fallback"
+    assert result.prompt_tokens == 11
+    assert result.completion_tokens == 2
+    assert result.fallback is True
+    assert result.failed_side == "ollama"
+    row = _read_last_row(tmp_path)
+    assert row["response"] == "cloud-fallback"
+    assert row["latency_ms"] >= 0
+    assert row["fallback"] is True
+    assert row["failed_side"] == "ollama"
+    assert "test-key" not in json.dumps(row)
+
+
+def test_cloud_failure_falls_back_to_ollama_when_key_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "test-key")
+    config = load_config(HYBRID_TOML)
+    called: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.append(str(request.url))
+        if str(request.url) == CLOUD_CHAT:
+            return httpx.Response(503, json={"error": "unavailable"})
+        assert str(request.url) == OLLAMA_CHAT
+        return httpx.Response(200, json=_ollama_ok("local-fallback"))
+
+    result = route_prompt(
+        "Compare these two sorting methods.",
+        config=config,
+        http_client=_client(handler),
+        runs_dir=tmp_path,
+    )
+    assert called == [CLOUD_CHAT, OLLAMA_CHAT]
+    assert result.route == "ollama"
+    assert result.response == "local-fallback"
+    assert result.fallback is True
+    assert result.failed_side == "cloud"
+    row = _read_last_row(tmp_path)
+    assert row["fallback"] is True
+    assert row["failed_side"] == "cloud"
+    assert "test-key" not in json.dumps(row)
+
+
+def test_local_failure_without_cloud_key_names_start_command(
+    config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    with pytest.raises(RouterError, match="ollama"):
+        route_prompt(
+            "What is 2+2?",
+            config=config,
+            http_client=_client(handler),
+            runs_dir=tmp_path,
+        )

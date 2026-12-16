@@ -1,0 +1,44 @@
+# Host-only hybrid router. Edit this file; do not put secrets here.
+# Cloud key lives in .env as HYBRID_CLOUD_API_KEY.
+
+local_backend = "ollama"
+
+[ollama]
+base_url = "http://127.0.0.1:11434"
+model = "qwen2.5:3b"
+
+[unsloth]
+base_url = "http://127.0.0.1:8008"
+model = "qwen2.5:3b"
+hf_model = "unsloth/Qwen2.5-3B-Instruct"
+load_in_4bit = true
+max_seq_length = 1024
+
+[cloud]
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+model = "gemini-4-hydrogen"
+
+[router]
+host = "127.0.0.1"
+port = 8080
+
+[paths]
+runs = "data/runs"
+checkpoints = "data/checkpoints"
+datasets = "data/datasets"
+modelfile = "models/Modelfile"
+
+[timeouts]
+ollama_seconds = 120
+cloud_seconds = 120
+status_seconds = 8
+
+[policy]
+max_local_chars = 1200
+cues = [
+  "step by step",
+  "prove",
+  "compare",
+  "analyze",
+  "implement",
+]

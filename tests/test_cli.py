@@ -1,0 +1,194 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from fastapi.testclient import TestClient
+
+from hybridllm.cli import main
+from hybridllm.config import load_config
+from hybridllm.serve import create_app
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+HYBRID_TOML = REPO_ROOT / "config" / "hybrid.toml"
+
+OLLAMA_TAGS = "http://127.0.0.1:11434/api/tags"
+OLLAMA_CHAT = "http://127.0.0.1:11434/api/chat"
+UNSLOTH_MODELS = "http://127.0.0.1:8008/v1/models"
+
+
+def _client(handler) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+@pytest.fixture
+def config(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
+    return load_config(HYBRID_TOML)
+
+
+def test_doctor_reports_ollama_up_and_unsloth_down(
+    config, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == OLLAMA_TAGS:
+            return httpx.Response(
+                200,
+                json={"models": [{"name": "qwen2.5:3b"}]},
+            )
+        if url == UNSLOTH_MODELS:
+            raise httpx.ConnectError("connection refused", request=request)
+        return httpx.Response(404, json={"error": url})
+
+    code = main(
+        ["doctor"],
+        config=config,
+        http_client=_client(handler),
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "ollama: up" in captured.out
+    assert "unsloth: down" in captured.out
+    assert "qwen2.5:3b" in captured.out
+
+
+def test_once_prints_response_tokens_and_latency(
+    config, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == OLLAMA_CHAT
+        return httpx.Response(
+            200,
+            json={
+                "model": "qwen2.5:3b",
+                "message": {"role": "assistant", "content": "4"},
+                "prompt_eval_count": 8,
+                "eval_count": 1,
+            },
+        )
+
+    code = main(
+        ["once", "What is 2+2?"],
+        config=config,
+        http_client=_client(handler),
+        runs_dir=tmp_path,
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    payload = json.loads(captured.out)
+    assert payload["response"] == "4"
+    assert payload["prompt_tokens"] == 8
+    assert payload["completion_tokens"] == 1
+    assert isinstance(payload["latency_ms"], (int, float))
+    assert payload["route"] == "ollama"
+
+
+def test_once_down_server_names_start_command(
+    config, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    code = main(
+        ["once", "What is 2+2?"],
+        config=config,
+        http_client=_client(handler),
+        runs_dir=tmp_path,
+    )
+    captured = capsys.readouterr()
+    assert code == 1
+    err = captured.err + captured.out
+    assert "ollama" in err.lower()
+    assert "scripts\\check-ollama.ps1" in err or "scripts/check-ollama.ps1" in err
+
+
+def test_batch_routes_each_jsonl_prompt(
+    config, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prompts = tmp_path / "prompts.jsonl"
+    prompts.write_text('{"prompt": "What is 2+2?"}\n', encoding="utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == OLLAMA_CHAT
+        return httpx.Response(
+            200,
+            json={
+                "model": "qwen2.5:3b",
+                "message": {"role": "assistant", "content": "4"},
+                "prompt_eval_count": 8,
+                "eval_count": 1,
+            },
+        )
+
+    code = main(
+        ["batch", str(prompts)],
+        config=config,
+        http_client=_client(handler),
+        runs_dir=tmp_path / "runs",
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    payload = json.loads(captured.out.strip().splitlines()[-1])
+    assert payload["response"] == "4"
+
+
+def test_models_register_posts_modelfile(config, capsys: pytest.CaptureFixture[str]) -> None:
+    seen: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "http://127.0.0.1:11434/api/create"
+        body = json.loads(request.content.decode("utf-8"))
+        seen["name"] = body["model"]
+        seen["from"] = body["from"]
+        return httpx.Response(200, json={"status": "success"})
+
+    code = main(["models", "register"], config=config, http_client=_client(handler))
+    captured = capsys.readouterr()
+    assert code == 0
+    assert seen["name"] == "qwen2.5:3b"
+    assert seen["from"] == "qwen2.5:3b"
+    assert "registered qwen2.5:3b" in captured.out
+
+
+def test_local_stop_unloads_configured_model(config, capsys: pytest.CaptureFixture[str]) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "http://127.0.0.1:11434/api/generate"
+        body = json.loads(request.content.decode("utf-8"))
+        assert body["model"] == "qwen2.5:3b"
+        assert body["keep_alive"] == 0
+        return httpx.Response(200, json={"done": True})
+
+    code = main(["local", "stop"], config=config, http_client=_client(handler))
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "unloaded qwen2.5:3b" in captured.out
+
+
+def test_serve_route_returns_success_envelope(config) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == OLLAMA_CHAT
+        return httpx.Response(
+            200,
+            json={
+                "model": "qwen2.5:3b",
+                "message": {"role": "assistant", "content": "4"},
+                "prompt_eval_count": 8,
+                "eval_count": 1,
+            },
+        )
+
+    app = create_app(config=config, http_client=_client(handler))
+    response = TestClient(app).post("/route", json={"prompt": "What is 2+2?"})
+    body = response.json()
+    assert response.status_code == 200
+    assert body["success"] is True
+    assert body["error"] is None
+    assert body["data"]["response"] == "4"
+    assert body["data"]["prompt_tokens"] == 8
+    assert body["data"]["completion_tokens"] == 1
+
