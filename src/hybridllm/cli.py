@@ -129,7 +129,13 @@ def cmd_batch(
 def cmd_serve(config: HybridConfig, client: httpx.Client) -> int:
     import uvicorn
 
-    app = create_app(config=config, http_client=client)
+    from hybridllm.maria_store import open_directory
+
+    app = create_app(
+        config=config,
+        http_client=client,
+        directory=open_directory(),
+    )
     uvicorn.run(app, host=config.router_host, port=config.router_port)
     return 0
 
@@ -234,7 +240,7 @@ def _build_parser() -> argparse.ArgumentParser:
     batch.add_argument("--route", default="auto", choices=["auto", "ollama", "unsloth", "cloud"])
     batch.add_argument("--json", action="store_true", help="Print machine JSON")
 
-    sub.add_parser("serve", help="Serve chat UI and POST /route")
+    sub.add_parser("serve", help="Serve POST /route API (Next.js UI on :3000)")
 
     chat = sub.add_parser("chat", help="Interactive prompt loop")
     chat.add_argument("--route", default="auto", choices=["auto", "ollama", "unsloth", "cloud"])

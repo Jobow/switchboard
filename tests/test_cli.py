@@ -19,6 +19,7 @@ HYBRID_TOML = REPO_ROOT / "config" / "hybrid.toml"
 OLLAMA_TAGS = "http://127.0.0.1:11434/api/tags"
 OLLAMA_CHAT = "http://127.0.0.1:11434/api/chat"
 UNSLOTH_MODELS = "http://127.0.0.1:8008/v1/models"
+AUTH_HEADERS = {"Authorization": "Bearer test-token-alpha"}
 
 
 def _client(handler) -> httpx.Client:
@@ -181,30 +182,31 @@ def test_models_register_posts_modelfile(config, capsys: pytest.CaptureFixture[s
     def handler(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == "http://127.0.0.1:11434/api/create"
         body = json.loads(request.content.decode("utf-8"))
-        seen["name"] = body["model"]
-        seen["from"] = body["from"]
+        seen["body"] = body
         return httpx.Response(200, json={"status": "success"})
 
     code = main(["models", "register"], config=config, http_client=_client(handler))
     captured = capsys.readouterr()
     assert code == 0
-    assert seen["name"] == "qwen2.5:3b"
-    assert seen["from"] == "qwen2.5:3b"
-    assert "registered qwen2.5:3b" in captured.out
+    assert seen["body"]["model"] == "qwen2.5:1.5b-hybrid"
+    assert seen["body"]["from"] == "qwen2.5:1.5b"
+    assert seen["body"]["parameters"]["num_ctx"] == 1024
+    assert "concrete output" in seen["body"]["system"]
+    assert "registered qwen2.5:1.5b-hybrid" in captured.out
 
 
 def test_local_stop_unloads_configured_model(config, capsys: pytest.CaptureFixture[str]) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == "http://127.0.0.1:11434/api/generate"
         body = json.loads(request.content.decode("utf-8"))
-        assert body["model"] == "qwen2.5:3b"
+        assert body["model"] == "qwen2.5:1.5b-hybrid"
         assert body["keep_alive"] == 0
         return httpx.Response(200, json={"done": True})
 
     code = main(["local", "stop"], config=config, http_client=_client(handler))
     captured = capsys.readouterr()
     assert code == 0
-    assert "unloaded qwen2.5:3b" in captured.out
+    assert "unloaded qwen2.5:1.5b-hybrid" in captured.out
 
 
 def test_serve_route_returns_success_envelope(config) -> None:
@@ -213,7 +215,9 @@ def test_serve_route_returns_success_envelope(config) -> None:
         return _ollama_chat_ok()
 
     app = create_app(config=config, http_client=_client(handler))
-    response = TestClient(app).post("/route", json={"prompt": "What is 2+2?"})
+    response = TestClient(app).post(
+        "/route", json={"prompt": "What is 2+2?"}, headers=AUTH_HEADERS
+    )
     body = response.json()
     assert response.status_code == 200
     assert body["success"] is True
@@ -223,13 +227,77 @@ def test_serve_route_returns_success_envelope(config) -> None:
     assert body["data"]["completion_tokens"] == 1
 
 
-def test_serve_root_returns_chat_html(config) -> None:
+def test_serve_root_returns_service_json(config) -> None:
     app = create_app(config=config, http_client=_client(lambda request: httpx.Response(404)))
     response = TestClient(app).get("/")
     assert response.status_code == 200
-    assert "text/html" in response.headers["content-type"]
-    assert "hybridllm" in response.text
-    assert 'id="prompt"' in response.text
+    body = response.json()
+    assert body["service"] == "hybridllm"
+    assert body["ui"] == "http://127.0.0.1:3000"
+
+
+def test_serve_route_stream_emits_sse(config) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == OLLAMA_CHAT
+        body = (
+            json.dumps(
+                {
+                    "model": "qwen2.5:3b",
+                    "message": {"role": "assistant", "content": "ok"},
+                    "done": True,
+                    "prompt_eval_count": 1,
+                    "eval_count": 1,
+                }
+            )
+            + "\n"
+        )
+        return httpx.Response(200, content=body.encode("utf-8"))
+
+    app = create_app(config=config, http_client=_client(handler))
+    response = TestClient(app).post(
+        "/route/stream",
+        json={"messages": [{"role": "user", "content": "hi"}], "route": "auto"},
+        headers=AUTH_HEADERS,
+    )
+    assert response.status_code == 200
+    assert "text/event-stream" in response.headers["content-type"]
+    text = response.text
+    assert "data: " in text
+    assert '"type": "token"' in text or '"type":"token"' in text
+    assert '"type": "done"' in text or '"type":"done"' in text
+
+
+def test_serve_route_allows_next_origin_cors(config) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _ollama_chat_ok()
+
+    app = create_app(config=config, http_client=_client(handler))
+    client = TestClient(app)
+    preflight = client.options(
+        "/route",
+        headers={
+            "Origin": "http://127.0.0.1:3000",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert preflight.status_code in {200, 204}
+    assert (
+        preflight.headers.get("access-control-allow-origin")
+        == "http://127.0.0.1:3000"
+    )
+
+    response = client.post(
+        "/route",
+        json={"prompt": "What is 2+2?"},
+        headers={**AUTH_HEADERS, "Origin": "http://127.0.0.1:3000"},
+    )
+    assert response.status_code == 200
+    assert (
+        response.headers.get("access-control-allow-origin")
+        == "http://127.0.0.1:3000"
+    )
+    assert response.json()["success"] is True
 
 
 def test_chat_route_switch_and_exit(

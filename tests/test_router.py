@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from hybridllm.config import load_config
-from hybridllm.router import RouterError, route_prompt
+from hybridllm.router import RouterError, route_prompt, stream_route_prompt
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -62,7 +62,7 @@ def test_ollama_fake_http_writes_jsonl_with_tokens_and_latency(
         assert str(request.url) == OLLAMA_CHAT
         payload = json.loads(request.content.decode("utf-8"))
         assert payload["stream"] is False
-        assert payload["model"] == "qwen2.5:3b"
+        assert payload["model"] == "qwen2.5:1.5b-hybrid"
         assert payload["options"]["num_predict"] == config.max_completion_tokens
         roles = [message["role"] for message in payload["messages"]]
         assert roles[0] == "system"
@@ -262,3 +262,92 @@ def test_deadline_skips_fallback_when_budget_exhausted(
         )
     assert CLOUD_CHAT not in calls
     assert OLLAMA_CHAT in calls
+
+
+def _ollama_stream_body(*parts: str, prompt_tokens: int = 3, completion_tokens: int = 2) -> bytes:
+    lines: list[str] = []
+    for index, part in enumerate(parts):
+        done = index == len(parts) - 1
+        row = {
+            "model": "qwen2.5:3b",
+            "message": {"role": "assistant", "content": part},
+            "done": done,
+        }
+        if done:
+            row["prompt_eval_count"] = prompt_tokens
+            row["eval_count"] = completion_tokens
+        lines.append(json.dumps(row))
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def test_stream_route_emits_meta_tokens_done(
+    config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == OLLAMA_CHAT
+        payload = json.loads(request.content.decode("utf-8"))
+        assert payload["stream"] is True
+        assert payload["messages"][-1]["content"] == "again"
+        return httpx.Response(200, content=_ollama_stream_body("A", "B"))
+
+    events = list(
+        stream_route_prompt(
+            [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+                {"role": "user", "content": "again"},
+            ],
+            config=config,
+            http_client=_client(handler),
+            runs_dir=tmp_path,
+        )
+    )
+    assert events[0]["type"] == "meta"
+    assert events[0]["route"] == "ollama"
+    assert [e for e in events if e["type"] == "token"] == [
+        {"type": "token", "text": "A"},
+        {"type": "token", "text": "B"},
+    ]
+    done = events[-1]
+    assert done["type"] == "done"
+    assert done["response"] == "AB"
+    row = _read_last_row(tmp_path)
+    assert row["response"] == "AB"
+    assert row["prompt"] == "again"
+
+
+def test_stream_fallback_before_first_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "test-key")
+    config = load_config(HYBRID_TOML)
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if str(request.url) == OLLAMA_CHAT:
+            raise httpx.ConnectError("connection refused", request=request)
+        body = (
+            'data: {"model":"gemini-4-hydrogen","choices":[{"delta":{"content":"C"}}]}\n\n'
+            'data: {"model":"gemini-4-hydrogen","choices":[{"delta":{}}],'
+            '"usage":{"prompt_tokens":1,"completion_tokens":1}}\n\n'
+            "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, content=body.encode("utf-8"))
+
+    events = list(
+        stream_route_prompt(
+            [{"role": "user", "content": "hi"}],
+            config=config,
+            http_client=_client(handler),
+            runs_dir=tmp_path,
+        )
+    )
+    assert OLLAMA_CHAT in calls and CLOUD_CHAT in calls
+    assert events[0]["type"] == "meta"
+    assert events[0]["route"] == "cloud"
+    assert events[0]["fallback"] is True
+    assert events[-1]["type"] == "done"
+    assert events[-1]["response"] == "C"

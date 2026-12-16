@@ -1,4 +1,4 @@
-"""Load committed hybrid.toml and the cloud API key from the environment."""
+"""Load committed hybrid.toml and secrets from the environment."""
 
 from __future__ import annotations
 
@@ -9,12 +9,23 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from hybridllm.auth import load_api_tokens
+
 ALLOWED_BACKENDS = frozenset({"ollama", "unsloth"})
 CLOUD_KEY_ENV = "HYBRID_CLOUD_API_KEY"
+ALLOWED_PROFILES = frozenset({"chat", "code", "concise"})
 
 
 class ConfigError(ValueError):
     """Raised when hybrid.toml is missing or invalid."""
+
+
+@dataclass(frozen=True)
+class ProfileConfig:
+    name: str
+    system_prompt: str
+    max_completion_tokens: int
+    temperature: float
 
 
 @dataclass(frozen=True)
@@ -36,14 +47,23 @@ class HybridConfig:
     checkpoints_dir: str
     datasets_dir: str
     modelfile: str
+    sqlite_path: str
     max_local_chars: int
     cues: tuple[str, ...]
     local_first: bool
     max_completion_tokens: int
+    cloud_score_threshold: int
+    history_weight: int
     ollama_timeout_s: int
     cloud_timeout_s: int
     status_timeout_s: int
     route_deadline_s: int
+    auth_enabled: bool
+    api_tokens: tuple[str, ...] = field(repr=False)
+    rate_limit_per_minute: int
+    audit_dir: str
+    audit_log_prompts: bool
+    profiles: dict[str, ProfileConfig]
 
     @property
     def cloud_configured(self) -> bool:
@@ -96,8 +116,67 @@ def _optional_positive_int(table: dict, key: str, section: str, default: int) ->
     return value
 
 
+def _optional_nonneg_int(table: dict, key: str, section: str, default: int) -> int:
+    if key not in table:
+        return default
+    value = table.get(key)
+    if not isinstance(value, int) or value < 0:
+        raise ConfigError(f"[{section}].{key} must be a non-negative integer")
+    return value
+
+
+def _load_profiles(data: dict) -> dict[str, ProfileConfig]:
+    raw = data.get("profiles")
+    if not isinstance(raw, dict) or not raw:
+        return {
+            "chat": ProfileConfig(
+                name="chat",
+                system_prompt=(
+                    "Complete the user's task clearly. Prefer concrete output."
+                ),
+                max_completion_tokens=128,
+                temperature=0.4,
+            ),
+            "code": ProfileConfig(
+                name="code",
+                system_prompt=(
+                    "You are a careful coding assistant. Prefer correct, minimal code."
+                ),
+                max_completion_tokens=256,
+                temperature=0.2,
+            ),
+            "concise": ProfileConfig(
+                name="concise",
+                system_prompt="Answer in as few words as possible while remaining correct.",
+                max_completion_tokens=64,
+                temperature=0.2,
+            ),
+        }
+    profiles: dict[str, ProfileConfig] = {}
+    for name, table in raw.items():
+        if name not in ALLOWED_PROFILES:
+            raise ConfigError(f"unknown profile {name!r}")
+        if not isinstance(table, dict):
+            raise ConfigError(f"[profiles.{name}] must be a table")
+        temp = table.get("temperature", 0.3)
+        if not isinstance(temp, (int, float)) or temp < 0:
+            raise ConfigError(f"[profiles.{name}].temperature must be a non-negative number")
+        profiles[name] = ProfileConfig(
+            name=name,
+            system_prompt=_require_str(table, "system_prompt", f"profiles.{name}"),
+            max_completion_tokens=_optional_positive_int(
+                table, "max_completion_tokens", f"profiles.{name}", 128
+            ),
+            temperature=float(temp),
+        )
+    for required in ALLOWED_PROFILES:
+        if required not in profiles:
+            raise ConfigError(f"missing [profiles.{required}]")
+    return profiles
+
+
 def load_config(path: Path | str | None = None) -> HybridConfig:
-    """Read hybrid.toml and HYBRID_CLOUD_API_KEY. Empty key means cloud is off."""
+    """Read hybrid.toml and environment secrets."""
     load_dotenv(_repo_root() / ".env", override=False)
 
     config_path = Path(path) if path is not None else _default_config_path()
@@ -119,6 +198,10 @@ def load_config(path: Path | str | None = None) -> HybridConfig:
     router = _require_table(data, "router")
     paths = _require_table(data, "paths")
     policy = _require_table(data, "policy")
+    auth = data.get("auth") if isinstance(data.get("auth"), dict) else {}
+    rate = data.get("rate_limit") if isinstance(data.get("rate_limit"), dict) else {}
+    audit = data.get("audit") if isinstance(data.get("audit"), dict) else {}
+    timeouts = data.get("timeouts") if isinstance(data.get("timeouts"), dict) else {}
 
     cues = policy.get("cues")
     if not isinstance(cues, list) or not all(isinstance(item, str) and item for item in cues):
@@ -133,7 +216,12 @@ def load_config(path: Path | str | None = None) -> HybridConfig:
         raise ConfigError("[router].port must be an integer from 1 to 65535")
 
     api_key = os.environ.get(CLOUD_KEY_ENV, "").strip()
-    timeouts = data.get("timeouts") if isinstance(data.get("timeouts"), dict) else {}
+    tokens = load_api_tokens()
+    auth_enabled = _optional_bool(auth, "enabled", "auth", True)
+    if auth_enabled and not tokens:
+        raise ConfigError(
+            "auth is enabled but HYBRID_API_TOKENS is empty; set at least one token"
+        )
 
     return HybridConfig(
         local_backend=backend,
@@ -157,14 +245,19 @@ def load_config(path: Path | str | None = None) -> HybridConfig:
         checkpoints_dir=_require_str(paths, "checkpoints", "paths"),
         datasets_dir=_require_str(paths, "datasets", "paths"),
         modelfile=_require_str(paths, "modelfile", "paths"),
+        sqlite_path=_optional_str(paths, "sqlite", "paths", "data/app.sqlite"),
         max_local_chars=max_local_chars,
         cues=tuple(cues),
         local_first=_optional_bool(policy, "local_first", "policy", False),
         max_completion_tokens=_optional_positive_int(
-            policy, "max_completion_tokens", "policy", 256
+            policy, "max_completion_tokens", "policy", 128
         ),
+        cloud_score_threshold=_optional_positive_int(
+            policy, "cloud_score_threshold", "policy", 4
+        ),
+        history_weight=_optional_nonneg_int(policy, "history_weight", "policy", 1),
         ollama_timeout_s=_optional_positive_int(
-            timeouts, "ollama_seconds", "timeouts", 75
+            timeouts, "ollama_seconds", "timeouts", 180
         ),
         cloud_timeout_s=_optional_positive_int(
             timeouts, "cloud_seconds", "timeouts", 45
@@ -173,6 +266,14 @@ def load_config(path: Path | str | None = None) -> HybridConfig:
             timeouts, "status_seconds", "timeouts", 8
         ),
         route_deadline_s=_optional_positive_int(
-            timeouts, "route_deadline_seconds", "timeouts", 90
+            timeouts, "route_deadline_seconds", "timeouts", 240
         ),
+        auth_enabled=auth_enabled,
+        api_tokens=tokens,
+        rate_limit_per_minute=_optional_positive_int(
+            rate, "requests_per_minute", "rate_limit", 30
+        ),
+        audit_dir=_optional_str(audit, "dir", "audit", "data/audit"),
+        audit_log_prompts=_optional_bool(audit, "log_prompts", "audit", False),
+        profiles=_load_profiles(data),
     )

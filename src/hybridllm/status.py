@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
 
 from hybridllm.clients import ollama, openai_compat
@@ -30,20 +32,55 @@ def router_status(
     config: HybridConfig,
     http_client: httpx.Client,
 ) -> str:
+    payload = status_payload(config, http_client)
+    ollama_line = (
+        f"ollama: up ({payload['ollama']['model']}; "
+        f"{', '.join(payload['ollama']['models']) or 'no models'})"
+        if payload["ollama"]["up"]
+        else f"ollama: down ({payload['ollama']['detail']})"
+    )
+    cloud_line = (
+        f"cloud: up ({payload['cloud']['model']})"
+        if payload["cloud"]["up"]
+        else f"cloud: down ({payload['cloud']['detail']})"
+    )
+    return f"{ollama_line}\n{cloud_line}"
+
+
+def status_payload(
+    config: HybridConfig,
+    http_client: httpx.Client,
+) -> dict[str, Any]:
     try:
         names = ollama.list_models(
             http_client,
             base_url=config.ollama_base_url,
             timeout=float(config.status_timeout_s),
         )
-        ollama_line = f"ollama: up ({config.ollama_model}; {', '.join(names) or 'no models'})"
+        ollama_info = {
+            "up": True,
+            "model": config.ollama_model,
+            "models": names,
+            "detail": "",
+        }
     except (ClientError, ValueError) as exc:
-        ollama_line = f"ollama: down ({redact_secrets(str(exc), config.cloud_api_key)})"
+        ollama_info = {
+            "up": False,
+            "model": config.ollama_model,
+            "models": [],
+            "detail": redact_secrets(str(exc), config.cloud_api_key),
+        }
 
     cloud_up, cloud_detail = _cloud_reachable(http_client, config)
-    cloud_line = (
-        f"cloud: up ({config.cloud_model})"
-        if cloud_up
-        else f"cloud: down ({cloud_detail})"
-    )
-    return f"{ollama_line}\n{cloud_line}"
+    return {
+        "auth_enabled": config.auth_enabled,
+        "local_backend": config.local_backend,
+        "local_first": config.local_first,
+        "ollama": ollama_info,
+        "cloud": {
+            "up": cloud_up,
+            "model": config.cloud_model,
+            "configured": config.cloud_configured,
+            "detail": "" if cloud_up else cloud_detail,
+        },
+    }

@@ -12,23 +12,47 @@ class PolicyError(ValueError):
     """Raised when a route override is not allowed."""
 
 
-def _needs_cloud(prompt: str, config: HybridConfig) -> bool:
-    if len(prompt) > config.max_local_chars:
-        return True
+def score_prompt(
+    prompt: str,
+    config: HybridConfig,
+    *,
+    message_count: int = 1,
+) -> int:
+    """Higher score means more likely to escalate to cloud."""
+    score = 0
+    length = len(prompt)
+    if length > config.max_local_chars:
+        score += 4
+    elif length > config.max_local_chars // 2:
+        score += 2
     if CODE_FENCE in prompt:
-        return True
+        score += 4
     lowered = prompt.lower()
-    return any(cue.lower() in lowered for cue in config.cues)
+    cue_hits = sum(1 for cue in config.cues if cue.lower() in lowered)
+    score += min(cue_hits * 2, 4)
+    if message_count > 4:
+        score += config.history_weight
+    elif message_count > 2 and config.history_weight > 0:
+        score += max(1, config.history_weight // 2)
+    return score
 
 
-def choose_route(prompt: str, config: HybridConfig, route: str = "auto") -> str:
+def choose_route(
+    prompt: str,
+    config: HybridConfig,
+    route: str = "auto",
+    *,
+    message_count: int = 1,
+) -> str:
     """Return ollama, unsloth, or cloud. Forced routes ignore the prompt."""
     if route != "auto":
         if route not in FORCED_ROUTES:
-            raise PolicyError(f"route must be auto, ollama, unsloth, or cloud; got {route!r}")
+            raise PolicyError(
+                f"route must be auto, ollama, unsloth, or cloud; got {route!r}"
+            )
         return route
     if config.local_first:
         return config.local_backend
-    if _needs_cloud(prompt, config):
+    if score_prompt(prompt, config, message_count=message_count) >= config.cloud_score_threshold:
         return "cloud"
     return config.local_backend

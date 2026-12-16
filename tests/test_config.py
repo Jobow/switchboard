@@ -9,12 +9,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 HYBRID_TOML = REPO_ROOT / "config" / "hybrid.toml"
 
 
-def test_load_committed_config_defaults_to_ollama(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
+def test_load_committed_config_defaults_to_ollama() -> None:
     config = load_config(HYBRID_TOML)
     assert config.local_backend == "ollama"
     assert config.ollama_base_url == "http://127.0.0.1:11434"
-    assert config.ollama_model == "qwen2.5:3b"
+    assert config.ollama_model == "qwen2.5:1.5b-hybrid"
     assert config.unsloth_base_url == "http://127.0.0.1:8008"
     assert config.unsloth_hf_model == "unsloth/Qwen2.5-3B-Instruct"
     assert config.unsloth_load_in_4bit is True
@@ -23,12 +22,19 @@ def test_load_committed_config_defaults_to_ollama(monkeypatch: pytest.MonkeyPatc
     assert config.cloud_model == "gemini-4-hydrogen"
     assert config.cloud_api_key == ""
     assert config.cloud_configured is False
-    assert config.local_first is True
-    assert config.max_completion_tokens == 256
-    assert config.ollama_timeout_s == 75
+    assert config.local_first is False
+    assert config.max_completion_tokens == 128
+    assert config.auth_enabled is True
+    assert config.api_tokens == ("test-token-alpha", "test-token-beta")
+    assert config.router_host == "0.0.0.0"
+    assert config.cloud_score_threshold == 4
+    assert "chat" in config.profiles
+    assert config.profiles["chat"].max_completion_tokens == 128
+    assert config.profiles["code"].max_completion_tokens == 256
+    assert config.ollama_timeout_s == 180
     assert config.cloud_timeout_s == 45
     assert config.status_timeout_s == 8
-    assert config.route_deadline_s == 90
+    assert config.route_deadline_s == 240
 
 
 def test_cloud_key_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -38,8 +44,15 @@ def test_cloud_key_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.cloud_configured is True
 
 
-def test_unknown_backend_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
+def test_auth_enabled_requires_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HYBRID_API_TOKENS", "")
+    with pytest.raises(ConfigError, match="HYBRID_API_TOKENS"):
+        load_config(HYBRID_TOML)
+
+
+def test_unknown_backend_is_rejected(tmp_path: Path) -> None:
     bad = tmp_path / "hybrid.toml"
     text = HYBRID_TOML.read_text(encoding="utf-8").replace(
         'local_backend = "ollama"',

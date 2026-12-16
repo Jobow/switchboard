@@ -2,6 +2,10 @@
 .venv/
 .venv-unsloth/
 unsloth_compiled_cache/
+web/node_modules/
+web/.next/
+web/.env.local
+web/out/
 __pycache__/
 .pytest_cache/
 .coverage
@@ -13,6 +17,9 @@ data/runs/*.jsonl
 data/checkpoints/
 data/checkpoints_gguf/
 data/datasets/
+data/app.sqlite
+data/audit/
 !data/checkpoints/.gitkeep
 !data/datasets/.gitkeep
 !data/runs/.gitkeep
+!data/audit/.gitkeep

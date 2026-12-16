@@ -1,0 +1,5 @@
+{"id": "easy-math", "prompt": "What is 2+2?", "expect_route": "ollama", "max_score": 3}
+{"id": "compare-cue", "prompt": "Compare these two sorting methods and analyze tradeoffs.", "expect_route": "cloud", "min_score": 4}
+{"id": "code-fence", "prompt": "Please review this:\n```python\nprint(1)\n```", "expect_route": "cloud", "min_score": 4}
+{"id": "implement-step", "prompt": "Implement a parser step by step.", "expect_route": "cloud", "min_score": 4}
+{"id": "long-prompt", "prompt": "Please summarize the following notes for the team meeting agenda and next actions. ", "expect_route": "ollama", "max_score": 3}

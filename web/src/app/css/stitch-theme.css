@@ -1,0 +1,151 @@
+@theme {
+  --color-brand-navy: #080840;
+  --color-on-brand-navy: #ffffff;
+  --color-success: #15803d;
+  --color-on-success: #ffffff;
+  --color-success-container: #dcfce7;
+  --color-on-success-container: #14532d;
+  --color-warning: #b45309;
+  --color-warning-container: #fef3c7;
+  --color-on-warning-container: #78350f;
+
+  --color-light-primary: #0058c3;
+  --color-light-on-primary: #ffffff;
+  --color-light-primary-container: #0070f3;
+  --color-light-on-primary-container: #ffffff;
+  --color-light-primary-soft: #e0f0ff;
+  --color-light-on-primary-soft: #004397;
+  --color-light-secondary: #575991;
+  --color-dark-secondary: #c0c1ff;
+  --color-light-error: #ba1a1a;
+  --color-light-on-error: #ffffff;
+  --color-light-error-container: #ffdad6;
+  --color-light-background: #f5f7fb;
+  --color-light-on-background: #181b23;
+  --color-light-surface: #ffffff;
+  --color-light-surface-dim: #e8ecf4;
+  --color-light-surface-container-low: #f8fafc;
+  --color-light-surface-container: #f1f5f9;
+  --color-light-surface-container-high: #e6ebf2;
+  --color-light-on-surface: #181b23;
+  --color-light-on-surface-variant: #475569;
+  --color-light-outline: #64748b;
+  --color-light-outline-variant: #cbd5e1;
+  --color-light-inverse-surface: #1e293b;
+  --color-light-inverse-on-surface: #f1f5f9;
+
+  --color-dark-primary: #60a5fa;
+  --color-dark-on-primary: #002e6b;
+  --color-dark-primary-container: #0070f3;
+  --color-dark-on-primary-container: #ffffff;
+  --color-dark-primary-soft: #172554;
+  --color-dark-on-primary-soft: #bfdbfe;
+  --color-dark-error: #ffb4ab;
+  --color-dark-on-error: #690005;
+  --color-dark-background: #0b0f17;
+  --color-dark-on-background: #e2e8f0;
+  --color-dark-surface: #111827;
+  --color-dark-surface-container-low: #151c2c;
+  --color-dark-surface-container: #1e293b;
+  --color-dark-surface-container-high: #263348;
+  --color-dark-on-surface: #f1f5f9;
+  --color-dark-on-surface-variant: #9facbf;
+  --color-dark-outline: #64748b;
+  --color-dark-outline-variant: #334155;
+  --color-dark-inverse-surface: #f1f5f9;
+  --color-dark-inverse-on-surface: #0f172a;
+
+  --radius-sm: 6px;
+  --radius-DEFAULT: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+
+  --font-display: var(--font-alata), "Alata", sans-serif;
+  --font-headline: var(--font-alata), "Alata", sans-serif;
+  --font-title: var(--font-instrument), "Instrument Sans", sans-serif;
+  --font-body: var(--font-instrument), "Instrument Sans", sans-serif;
+  --font-label: var(--font-instrument), "Instrument Sans", sans-serif;
+  --font-code: var(--font-redhat-mono), "Red Hat Mono", monospace;
+
+  --text-display-md: 36px;
+  --text-display-md--line-height: 44px;
+  --text-display-md--letter-spacing: -0.5px;
+  --text-headline-lg: 28px;
+  --text-headline-lg--line-height: 36px;
+  --text-headline-lg--letter-spacing: -0.25px;
+  --text-headline-md: 20px;
+  --text-headline-md--line-height: 28px;
+  --text-headline-md--letter-spacing: -0.1px;
+  --text-headline-sm: 16px;
+  --text-headline-sm--line-height: 24px;
+  --text-title-md: 15px;
+  --text-title-md--line-height: 22px;
+  --text-body-lg: 15px;
+  --text-body-lg--line-height: 24px;
+  --text-body-md: 14px;
+  --text-body-md--line-height: 21px;
+  --text-body-sm: 13px;
+  --text-body-sm--line-height: 18px;
+  --text-label-lg: 14px;
+  --text-label-lg--line-height: 20px;
+  --text-label-md: 12px;
+  --text-label-md--line-height: 16px;
+  --text-label-md--letter-spacing: 0.1px;
+  --text-label-sm: 11px;
+  --text-label-sm--line-height: 14px;
+  --text-label-sm--letter-spacing: 0.4px;
+  --text-code-md: 13px;
+  --text-code-md--line-height: 20px;
+  --text-code-sm: 12px;
+  --text-code-sm--line-height: 16px;
+}
+
+.material-symbols-outlined {
+  font-family: "Material Symbols Outlined";
+  font-weight: normal;
+  font-style: normal;
+  font-size: 1.25rem;
+  line-height: 1;
+  letter-spacing: normal;
+  text-transform: none;
+  display: inline-block;
+  white-space: nowrap;
+  word-wrap: normal;
+  direction: ltr;
+  font-feature-settings: "liga";
+  -webkit-font-smoothing: antialiased;
+  font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 24;
+}
+
+/* Typography helpers — prefer these over ad-hoc font stacks */
+.font-display,
+.font-headline {
+  font-family: var(--font-alata), "Alata", sans-serif;
+  font-weight: 400;
+}
+
+.font-title {
+  font-family: var(--font-instrument), "Instrument Sans", sans-serif;
+  font-weight: 600;
+}
+
+.font-body {
+  font-family: var(--font-instrument), "Instrument Sans", sans-serif;
+  font-weight: 400;
+}
+
+.font-label {
+  font-family: var(--font-instrument), "Instrument Sans", sans-serif;
+  font-weight: 500;
+}
+
+.font-code {
+  font-family: var(--font-redhat-mono), "Red Hat Mono", ui-monospace, monospace;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance-pretty {
+  text-wrap: pretty;
+}

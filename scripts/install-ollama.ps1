@@ -10,6 +10,11 @@ irm https://ollama.com/install.ps1 | iex
 $ollamaDir = Join-Path $env:LOCALAPPDATA "Programs\Ollama"
 $env:PATH = "$ollamaDir;" + [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
 
+# Avoid the default 5-minute idle unload on the next Ollama start.
+[System.Environment]::SetEnvironmentVariable("OLLAMA_KEEP_ALIVE", "-1", "User")
+$env:OLLAMA_KEEP_ALIVE = "-1"
+Write-Host "===== OLLAMA_KEEP_ALIVE=-1 (User) ====="
+
 Write-Host "===== ollama --version ====="
 ollama --version
 

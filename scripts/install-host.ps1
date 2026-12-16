@@ -37,16 +37,24 @@ if (Test-Path (Join-Path $ollamaDir "ollama.exe")) {
     $env:PATH = "$ollamaDir;" + $env:PATH
 }
 
-$configPath = Join-Path $PSScriptRoot "..\config\hybrid.toml"
-$model = "qwen2.5:3b"
-if (Test-Path $configPath) {
-    $toml = Get-Content -Raw $configPath
-    if ($toml -match '(?m)^model\s*=\s*"([^"]+)"') {
-        $model = $Matches[1]
+# Default Ollama unload is 5m; keep models loaded until explicit unload.
+[System.Environment]::SetEnvironmentVariable("OLLAMA_KEEP_ALIVE", "-1", "User")
+$env:OLLAMA_KEEP_ALIVE = "-1"
+Write-Host "===== OLLAMA_KEEP_ALIVE=-1 (User) ====="
+
+# Pull base weights from Modelfile FROM (configured [ollama].model is often a local alias).
+$baseModel = "qwen2.5:3b"
+$modelfilePath = Join-Path $PSScriptRoot "..\models\Modelfile"
+if (Test-Path $modelfilePath) {
+    $modelfile = Get-Content -Raw $modelfilePath
+    if ($modelfile -match '(?m)^FROM\s+(\S+)') {
+        $baseModel = $Matches[1].Trim('"')
     }
 }
 
-Write-Host "===== ollama pull $model ====="
-ollama pull $model
+Write-Host "===== ollama pull $baseModel ====="
+ollama pull $baseModel
+Write-Host "===== register configured local model ====="
+& (Join-Path $PSScriptRoot "..\.venv\Scripts\hybridllm.exe") models register
 Write-Host "===== ollama list ====="
 ollama list

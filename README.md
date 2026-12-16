@@ -9,7 +9,8 @@ Open a new PowerShell after each installer so `PATH` updates. Run the commands b
 | Path | Role |
 | --- | --- |
 | `config/hybrid.toml` | Ollama URL, model, Unsloth URL, cloud model, route policy |
-| `.env.example` | Copy to `.env`. Only secret: `HYBRID_CLOUD_API_KEY` |
+| `.env.example` | Copy to `.env`. Secrets: `HYBRID_CLOUD_API_KEY`, `HYBRID_API_TOKENS` |
+| `docs/TEAM_RUNBOOK.md` | LAN onboarding, token rotation, audit logs |
 | `scripts/install-ollama.ps1` | Official Windows Ollama install and port check |
 | `scripts/check-ollama.ps1` | Re-run `ollama --version` and the port 11434 check |
 | `scripts/install-host.ps1` | Python 3.13, uv, Git, NVIDIA check, pull the configured model |
@@ -17,6 +18,8 @@ Open a new PowerShell after each installer so `PATH` updates. Run the commands b
 | `data/runs` | Experiment JSONL logs |
 | `data/checkpoints` | Fine-tune checkpoints and GGUF exports |
 | `data/datasets` | Training datasets |
+| `web/` | Next.js chat UI (`npm run dev` on port 3000) |
+| `scripts/dev-ui.ps1` | Starts the Next.js UI (API must already be on :8080) |
 | `.venv` | Router environment. No torch. |
 | `.venv-unsloth` | Unsloth environment. Torch stays here. |
 
@@ -162,13 +165,34 @@ This PC has a GeForce 940M, compute capability 5.0, 4 GB VRAM, driver 582.78. Un
 
 With Ollama running and Unsloth stopped.
 
-### Web UI
+### Team LAN
+
+Small-team mode: API binds `0.0.0.0:8080`, bearer auth via `HYBRID_API_TOKENS`, Next.js proxies `/api/hybrid/*` same-origin, threads in `data/app.sqlite`, audit JSONL under `data/audit/`.
+
+```powershell
+# In .env: HYBRID_API_TOKENS=your-shared-token
+.\scripts\dev-stack.ps1
+```
+
+Teammates open `http://<host-lan-ip>:3000`, paste the token in **Settings**, then chat. Full steps: [`docs/TEAM_RUNBOOK.md`](docs/TEAM_RUNBOOK.md).
+
+### Web UI (Next.js + API)
+
+Two processes: Python API on `:8080`, Next.js UI on `:3000`.
 
 ```powershell
 .\.venv\Scripts\hybridllm.exe serve
 ```
 
-Open [http://127.0.0.1:8080/](http://127.0.0.1:8080/), type a prompt, Send.
+In a second terminal:
+
+```powershell
+.\scripts\dev-ui.ps1
+```
+
+Or start both with `.\scripts\dev-stack.ps1`.
+
+Open [http://127.0.0.1:3000](http://127.0.0.1:3000/). The UI is a MaterialM Tailwind dashboard: **Chat** (`/`) and **Usage** (`/usage`). It talks to `/api/hybrid/...` (rewritten to the API). Multi-turn streaming, thread sidebar, profiles (`chat` / `code` / `concise`), Settings for the team bearer token. Non-streaming `POST /route` remains for CLI.
 
 ### CLI
 
@@ -185,8 +209,13 @@ Human output is the answer plus a routing footer. Use `--json` for machine JSON.
 
 In `config/hybrid.toml`:
 
-- `local_first = true` — auto route stays on the local backend (temporary expansion of local scope)
-- `max_completion_tokens = 256` — bounds Ollama `num_predict` / cloud `max_tokens`
+- `local_first = false` — scored auto routing (length, code fences, cues, history); set `true` to pin auto to local
+- `cloud_score_threshold` — escalate to cloud when score ≥ threshold
+- Profiles set per-request system prompt, temperature, and `max_completion_tokens` (chat 512 / code 1024 / concise 128; higher caps cost VRAM/latency on 3B)
 - `route_deadline_seconds = 90` — wall-clock budget for primary + fallback
 
 Cloud remains available as a forced `--route cloud` or as failure fallback when `HYBRID_CLOUD_API_KEY` is set. The MCP-era tree is preserved on GitHub `main` / tag `mcp-baseline`.
+
+### Offline evals
+
+Golden route cases live in `evals/golden_routes.jsonl`. Run via pytest (`tests/test_eval_harness.py`) or the snippet in the team runbook.

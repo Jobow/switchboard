@@ -1,0 +1,103 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from hybridllm.directory import TeamDirectory
+from hybridllm.passwords import (
+    CredentialError,
+    hash_password,
+    validate_password,
+    validate_username,
+    verify_password,
+)
+from hybridllm.serve import create_app
+from hybridllm.store import ThreadStore
+from hybridllm.uploads import UploadError, excerpt_from_upload
+from tests.test_auth_serve import _failing_client, settings  # noqa: F401
+
+
+def test_password_round_trip() -> None:
+    stored = hash_password("password1")
+    assert verify_password("password1", stored)
+    assert not verify_password("password2", stored)
+
+
+def test_username_rules() -> None:
+    assert validate_username("Ada") == "Ada"
+    with pytest.raises(CredentialError):
+        validate_username("ab")
+    with pytest.raises(CredentialError):
+        validate_password("short")
+
+
+def test_excerpt_rejects_binary_and_keeps_text() -> None:
+    assert excerpt_from_upload("notes.md", b"# hello\n") == "# hello"
+    with pytest.raises(UploadError):
+        excerpt_from_upload("run.exe", b"MZ")
+    with pytest.raises(UploadError):
+        excerpt_from_upload("big.txt", b"a" * (512 * 1024 + 1))
+
+
+def test_users_cannot_read_each_others_threads(settings) -> None:
+    app = create_app(
+        config=settings,
+        http_client=_failing_client(),
+        store=ThreadStore(settings.sqlite_path),
+        directory=TeamDirectory(),
+    )
+    ada = TestClient(app)
+    bea = TestClient(app)
+    assert ada.post(
+        "/auth/register",
+        json={"username": "ada", "password": "password1"},
+    ).status_code == 200
+    assert bea.post(
+        "/auth/register",
+        json={"username": "bea", "password": "password2"},
+    ).status_code == 200
+
+    created = ada.post("/threads", json={"title": "Ada only"})
+    assert created.status_code == 200
+    thread_id = created.json()["data"]["id"]
+
+    assert bea.get(f"/threads/{thread_id}").status_code == 404
+    assert ada.get(f"/threads/{thread_id}").status_code == 200
+    assert all(row["id"] != thread_id for row in bea.get("/threads").json()["data"])
+
+
+def test_login_rejects_bad_password(settings) -> None:
+    app = create_app(
+        config=settings,
+        http_client=_failing_client(),
+        store=ThreadStore(settings.sqlite_path),
+        directory=TeamDirectory(),
+    )
+    client = TestClient(app)
+    client.post("/auth/register", json={"username": "ada", "password": "password1"})
+    client.post("/auth/logout")
+    denied = client.post(
+        "/auth/login", json={"username": "ada", "password": "wrongpass"}
+    )
+    assert denied.status_code == 401
+
+
+def test_attachment_stores_text_and_rejects_type(settings) -> None:
+    app = create_app(
+        config=settings,
+        http_client=_failing_client(),
+        store=ThreadStore(settings.sqlite_path),
+        directory=TeamDirectory(),
+    )
+    client = TestClient(app)
+    client.post("/auth/register", json={"username": "ada", "password": "password1"})
+    thread_id = client.post("/threads", json={"title": "files"}).json()["data"]["id"]
+    ok = client.post(
+        f"/threads/{thread_id}/attachments",
+        files={"file": ("notes.md", b"# hello from file", "text/markdown")},
+    )
+    assert ok.status_code == 200
+    assert "hello from file" in ok.json()["data"]["excerpt"]
+    bad = client.post(
+        f"/threads/{thread_id}/attachments",
+        files={"file": ("run.exe", b"MZ binary", "application/octet-stream")},
+    )
+    assert bad.status_code == 400

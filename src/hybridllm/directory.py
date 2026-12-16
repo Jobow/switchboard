@@ -1,0 +1,283 @@
+"""In-memory Switchboard accounts, threads, and attachments.
+
+Production persistence is MariaDB (see maria_store). Tests and the API use this
+same shape of operations.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from hybridllm.passwords import (
+    CredentialError,
+    hash_password,
+    hash_session_token,
+    new_session_token,
+    validate_password,
+    validate_username,
+    verify_password,
+)
+from hybridllm.store import MessageRow, ThreadRow
+
+SESSION_DAYS = 14
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(moment: datetime) -> str:
+    return moment.isoformat()
+
+
+@dataclass(frozen=True)
+class AccountUser:
+    id: str
+    username: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {"id": self.id, "username": self.username}
+
+
+@dataclass(frozen=True)
+class UserSettings:
+    route: str = "auto"
+    profile: str = "chat"
+    temperature: float = 0.4
+    max_completion_tokens: int = 128
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "route": self.route,
+            "profile": self.profile,
+            "temperature": self.temperature,
+            "max_completion_tokens": self.max_completion_tokens,
+        }
+
+
+@dataclass(frozen=True)
+class AttachmentRow:
+    id: str
+    thread_id: str
+    filename: str
+    excerpt: str
+    created_at: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "id": self.id,
+            "thread_id": self.thread_id,
+            "filename": self.filename,
+            "excerpt": self.excerpt,
+            "created_at": self.created_at,
+        }
+
+
+@dataclass
+class _UserRec:
+    id: str
+    username: str
+    password_hash: str
+    settings: UserSettings
+
+
+@dataclass
+class _SessionRec:
+    token_hash: str
+    user_id: str
+    expires_at: datetime
+
+
+class TeamDirectory:
+    """Account directory. Thread reads are always scoped to the owner."""
+
+    def __init__(self) -> None:
+        self._users: dict[str, _UserRec] = {}
+        self._by_name: dict[str, str] = {}
+        self._sessions: dict[str, _SessionRec] = {}
+        self._threads: dict[str, tuple[str, ThreadRow]] = {}
+        self._messages: dict[str, list[MessageRow]] = {}
+        self._attachments: dict[str, list[AttachmentRow]] = {}
+
+    def register(self, username: str, password: str) -> tuple[AccountUser, str]:
+        clean = validate_username(username)
+        secret = validate_password(password)
+        key = clean.lower()
+        if key in self._by_name:
+            raise CredentialError("username is already taken")
+        user_id = str(uuid.uuid4())
+        self._users[user_id] = _UserRec(
+            id=user_id,
+            username=clean,
+            password_hash=hash_password(secret),
+            settings=UserSettings(),
+        )
+        self._by_name[key] = user_id
+        token = self._open_session(user_id)
+        return AccountUser(id=user_id, username=clean), token
+
+    def login(self, username: str, password: str) -> tuple[AccountUser, str]:
+        clean = username.strip()
+        rec = self._users.get(self._by_name.get(clean.lower(), ""))
+        if rec is None or not verify_password(password, rec.password_hash):
+            raise CredentialError("username or password is incorrect")
+        token = self._open_session(rec.id)
+        return AccountUser(id=rec.id, username=rec.username), token
+
+    def user_for_token(self, token: str) -> AccountUser | None:
+        if not token:
+            return None
+        rec = self._sessions.get(hash_session_token(token))
+        if rec is None or rec.expires_at <= _now():
+            if rec is not None:
+                self._sessions.pop(hash_session_token(token), None)
+            return None
+        user = self._users.get(rec.user_id)
+        if user is None:
+            return None
+        return AccountUser(id=user.id, username=user.username)
+
+    def logout(self, token: str) -> None:
+        if token:
+            self._sessions.pop(hash_session_token(token), None)
+
+    def settings_for(self, user_id: str) -> UserSettings:
+        rec = self._require_user(user_id)
+        return rec.settings
+
+    def save_settings(self, user_id: str, settings: UserSettings) -> UserSettings:
+        rec = self._require_user(user_id)
+        rec.settings = settings
+        return settings
+
+    def list_threads(self, user_id: str) -> list[ThreadRow]:
+        rows = [row for owner, row in self._threads.values() if owner == user_id]
+        return sorted(rows, key=lambda row: row.updated_at, reverse=True)
+
+    def create_thread(self, user_id: str, title: str = "New chat") -> ThreadRow:
+        self._require_user(user_id)
+        now = _iso(_now())
+        row = ThreadRow(
+            id=str(uuid.uuid4()),
+            title=title.strip() or "New chat",
+            created_at=now,
+            updated_at=now,
+        )
+        self._threads[row.id] = (user_id, row)
+        self._messages[row.id] = []
+        return row
+
+    def get_thread(self, user_id: str, thread_id: str) -> ThreadRow | None:
+        pair = self._threads.get(thread_id)
+        if pair is None or pair[0] != user_id:
+            return None
+        return pair[1]
+
+    def rename_thread(self, user_id: str, thread_id: str, title: str) -> ThreadRow | None:
+        current = self.get_thread(user_id, thread_id)
+        if current is None:
+            return None
+        updated = ThreadRow(
+            id=current.id,
+            title=title.strip() or "New chat",
+            created_at=current.created_at,
+            updated_at=_iso(_now()),
+            route=current.route,
+        )
+        self._threads[thread_id] = (user_id, updated)
+        return updated
+
+    def delete_thread(self, user_id: str, thread_id: str) -> bool:
+        if self.get_thread(user_id, thread_id) is None:
+            return False
+        self._threads.pop(thread_id, None)
+        self._messages.pop(thread_id, None)
+        self._attachments.pop(thread_id, None)
+        return True
+
+    def list_messages(self, user_id: str, thread_id: str) -> list[MessageRow] | None:
+        if self.get_thread(user_id, thread_id) is None:
+            return None
+        return list(self._messages.get(thread_id, []))
+
+    def replace_messages(
+        self,
+        user_id: str,
+        thread_id: str,
+        messages: list[dict[str, Any]],
+    ) -> list[MessageRow] | None:
+        current = self.get_thread(user_id, thread_id)
+        if current is None:
+            return None
+        saved: list[MessageRow] = []
+        route = current.route
+        now = _iso(_now())
+        title = current.title
+        for item in messages:
+            role = str(item.get("role", "user"))
+            content = str(item.get("content", ""))
+            meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
+            if isinstance(meta.get("route"), str) and meta["route"]:
+                route = str(meta["route"])
+            if role == "user" and title in {"New chat", ""}:
+                title = content.strip().splitlines()[0][:80] or "New chat"
+            saved.append(
+                MessageRow(
+                    id=str(item["id"]) if item.get("id") else str(uuid.uuid4()),
+                    thread_id=thread_id,
+                    role=role,
+                    content=content,
+                    meta=meta,
+                    created_at=now,
+                )
+            )
+        self._messages[thread_id] = saved
+        self._threads[thread_id] = (
+            user_id,
+            ThreadRow(
+                id=current.id,
+                title=title,
+                created_at=current.created_at,
+                updated_at=now,
+                route=route,
+            ),
+        )
+        return saved
+
+    def add_attachment(
+        self,
+        user_id: str,
+        thread_id: str,
+        *,
+        filename: str,
+        excerpt: str,
+    ) -> AttachmentRow | None:
+        if self.get_thread(user_id, thread_id) is None:
+            return None
+        row = AttachmentRow(
+            id=str(uuid.uuid4()),
+            thread_id=thread_id,
+            filename=filename,
+            excerpt=excerpt,
+            created_at=_iso(_now()),
+        )
+        self._attachments.setdefault(thread_id, []).append(row)
+        return row
+
+    def _open_session(self, user_id: str) -> str:
+        token = new_session_token()
+        self._sessions[hash_session_token(token)] = _SessionRec(
+            token_hash=hash_session_token(token),
+            user_id=user_id,
+            expires_at=_now() + timedelta(days=SESSION_DAYS),
+        )
+        return token
+
+    def _require_user(self, user_id: str) -> _UserRec:
+        rec = self._users.get(user_id)
+        if rec is None:
+            raise CredentialError("unknown user")
+        return rec
