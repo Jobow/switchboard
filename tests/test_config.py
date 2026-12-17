@@ -2,15 +2,15 @@ from pathlib import Path
 
 import pytest
 
-from hybridllm.config import ConfigError, load_config
+from switchboard.config import ConfigError, load_config
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-HYBRID_TOML = REPO_ROOT / "config" / "hybrid.toml"
+SWITCHBOARD_TOML = REPO_ROOT / "config" / "switchboard.toml"
 
 
 def test_load_committed_config_defaults_to_ollama() -> None:
-    config = load_config(HYBRID_TOML)
+    config = load_config(SWITCHBOARD_TOML)
     assert config.local_backend == "ollama"
     assert config.ollama_base_url == "http://127.0.0.1:11434"
     assert config.ollama_model == "qwen2.5:1.5b-hybrid"
@@ -38,8 +38,8 @@ def test_load_committed_config_defaults_to_ollama() -> None:
 
 
 def test_cloud_key_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "test-key")
-    config = load_config(HYBRID_TOML)
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "test-key")
+    config = load_config(SWITCHBOARD_TOML)
     assert config.cloud_api_key == "test-key"
     assert config.cloud_configured is True
 
@@ -47,14 +47,14 @@ def test_cloud_key_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_auth_enabled_requires_tokens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HYBRID_API_TOKENS", "")
-    with pytest.raises(ConfigError, match="HYBRID_API_TOKENS"):
-        load_config(HYBRID_TOML)
+    monkeypatch.setenv("SWITCHBOARD_API_TOKENS", "")
+    with pytest.raises(ConfigError, match="SWITCHBOARD_API_TOKENS"):
+        load_config(SWITCHBOARD_TOML)
 
 
 def test_unknown_backend_is_rejected(tmp_path: Path) -> None:
-    bad = tmp_path / "hybrid.toml"
-    text = HYBRID_TOML.read_text(encoding="utf-8").replace(
+    bad = tmp_path / "switchboard.toml"
+    text = SWITCHBOARD_TOML.read_text(encoding="utf-8").replace(
         'local_backend = "ollama"',
         'local_backend = "docker"',
         1,

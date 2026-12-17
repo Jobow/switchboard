@@ -1,7 +1,7 @@
 import pytest
 
-from hybridllm.messages import last_user_text, normalize_messages
-from hybridllm.system_prompt import SYSTEM_PROMPT
+from switchboard.messages import last_user_text, normalize_messages
+from switchboard.system_prompt import SYSTEM_PROMPT
 
 
 def test_normalize_from_prompt_adds_system() -> None:

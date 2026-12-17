@@ -1,11 +1,15 @@
 .env
+.ecc/
+
+# Local / private docs (LinkedIn drafts, media, runbooks) — never push
+docs/
 .venv/
 .venv-unsloth/
 unsloth_compiled_cache/
-web/node_modules/
-web/.next/
-web/.env.local
-web/out/
+apps/web/node_modules/
+apps/web/.next/
+apps/web/.env.local
+apps/web/out/
 __pycache__/
 .pytest_cache/
 .coverage
@@ -13,6 +17,7 @@ htmlcov/
 *.egg-info/
 dist/
 build/
+*.tsbuildinfo
 data/runs/*.jsonl
 data/checkpoints/
 data/checkpoints_gguf/

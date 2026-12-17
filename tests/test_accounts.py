@@ -1,17 +1,17 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from hybridllm.directory import TeamDirectory
-from hybridllm.passwords import (
+from switchboard.directory import TeamDirectory
+from switchboard.passwords import (
     CredentialError,
     hash_password,
     validate_password,
     validate_username,
     verify_password,
 )
-from hybridllm.serve import create_app
-from hybridllm.store import ThreadStore
-from hybridllm.uploads import UploadError, excerpt_from_upload
+from switchboard.serve import create_app
+from switchboard.store import ThreadStore
+from switchboard.uploads import UploadError, excerpt_from_upload
 from tests.test_auth_serve import _failing_client, settings  # noqa: F401
 
 

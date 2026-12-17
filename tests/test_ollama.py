@@ -5,9 +5,9 @@ import json
 import httpx
 import pytest
 
-from hybridllm.clients import ollama
-from hybridllm.result import ClientError
-from hybridllm.system_prompt import SYSTEM_PROMPT
+from switchboard.clients import ollama
+from switchboard.result import ClientError
+from switchboard.system_prompt import SYSTEM_PROMPT
 
 
 def test_chat_accepts_message_history() -> None:
@@ -81,6 +81,44 @@ def test_chat_stream_yields_tokens_then_done() -> None:
     assert deltas[-1].done is True
     assert deltas[-1].prompt_tokens == 2
     assert deltas[-1].completion_tokens == 2
+
+
+def test_chat_stream_yields_thinking_then_tokens() -> None:
+    body = (
+        json.dumps(
+            {
+                "model": "qwen2.5:3b",
+                "message": {"role": "assistant", "thinking": "plan", "content": ""},
+                "done": False,
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "model": "qwen2.5:3b",
+                "message": {"role": "assistant", "content": "ok"},
+                "done": True,
+                "prompt_eval_count": 1,
+                "eval_count": 1,
+            }
+        )
+        + "\n"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body.encode("utf-8"))
+
+    deltas = list(
+        ollama.chat_stream(
+            httpx.Client(transport=httpx.MockTransport(handler)),
+            base_url="http://127.0.0.1:11434",
+            model="qwen2.5:3b",
+            prompt="hi",
+        )
+    )
+    assert [d.thinking for d in deltas if d.thinking] == ["plan"]
+    assert [d.text for d in deltas if d.text] == ["ok"]
+    assert deltas[-1].done is True
 
 
 def test_chat_sends_num_predict_and_system_message() -> None:

@@ -3,16 +3,16 @@ from pathlib import Path
 import httpx
 import pytest
 
-from hybridllm.config import load_config
-from hybridllm.router import resolve_profile, route_prompt
+from switchboard.config import load_config
+from switchboard.router import resolve_profile, route_prompt
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-HYBRID_TOML = REPO_ROOT / "config" / "hybrid.toml"
+SWITCHBOARD_TOML = REPO_ROOT / "config" / "switchboard.toml"
 
 
 def test_resolve_profile_defaults() -> None:
-    config = load_config(HYBRID_TOML)
+    config = load_config(SWITCHBOARD_TOML)
     chat = resolve_profile(config, "chat")
     code = resolve_profile(config, "code")
     concise = resolve_profile(config, "concise")
@@ -26,7 +26,7 @@ def test_resolve_profile_defaults() -> None:
 def test_route_prompt_honors_profile_system_prompt(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    config = load_config(HYBRID_TOML)
+    config = load_config(SWITCHBOARD_TOML)
     object.__setattr__(config, "route_deadline_s", 2)
     object.__setattr__(config, "ollama_timeout_s", 1)
 
@@ -34,7 +34,7 @@ def test_route_prompt_honors_profile_system_prompt(
 
     def fake_chat(client, **kwargs):
         captured.update(kwargs)
-        from hybridllm.result import BackendResult
+        from switchboard.result import BackendResult
 
         return BackendResult(
             response="ok",
@@ -43,7 +43,7 @@ def test_route_prompt_honors_profile_system_prompt(
             completion_tokens=1,
         )
 
-    monkeypatch.setattr("hybridllm.router.ollama.chat", fake_chat)
+    monkeypatch.setattr("switchboard.router.ollama.chat", fake_chat)
 
     result = route_prompt(
         "hello",
@@ -62,14 +62,14 @@ def test_route_prompt_honors_profile_system_prompt(
 def test_route_prompt_honors_explicit_temperature(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    config = load_config(HYBRID_TOML)
+    config = load_config(SWITCHBOARD_TOML)
     object.__setattr__(config, "route_deadline_s", 2)
     object.__setattr__(config, "ollama_timeout_s", 1)
     captured: dict = {}
 
     def fake_chat(client, **kwargs):
         captured.update(kwargs)
-        from hybridllm.result import BackendResult
+        from switchboard.result import BackendResult
 
         return BackendResult(
             response="ok",
@@ -78,7 +78,7 @@ def test_route_prompt_honors_explicit_temperature(
             completion_tokens=1,
         )
 
-    monkeypatch.setattr("hybridllm.router.ollama.chat", fake_chat)
+    monkeypatch.setattr("switchboard.router.ollama.chat", fake_chat)
     route_prompt(
         "hello",
         route="ollama",

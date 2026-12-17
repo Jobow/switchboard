@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from hybridllm.config import load_config
-from hybridllm.unsloth_serve import (
+from switchboard.config import load_config
+from switchboard.unsloth_serve import (
     ServeError,
     bind_address,
     create_app,
@@ -15,13 +15,13 @@ from hybridllm.unsloth_serve import (
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-HYBRID_TOML = REPO_ROOT / "config" / "hybrid.toml"
+SWITCHBOARD_TOML = REPO_ROOT / "config" / "switchboard.toml"
 
 
 @pytest.fixture
 def config(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
-    return load_config(HYBRID_TOML)
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "")
+    return load_config(SWITCHBOARD_TOML)
 
 
 class FakeRuntime:
@@ -88,7 +88,7 @@ def test_load_runtime_uses_4bit_and_raises_serve_error_on_failure(config) -> Non
 
 
 def test_unsloth_serve_module_does_not_import_torch() -> None:
-    import hybridllm.unsloth_serve as module
+    import switchboard.unsloth_serve as module
 
     assert "torch" not in module.__dict__
     assert "unsloth" not in module.__dict__

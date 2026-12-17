@@ -1,0 +1,20 @@
+FROM python:3.13-slim
+
+WORKDIR /app
+
+RUN useradd --create-home --uid 10001 switchboard
+
+COPY pyproject.toml README.md ./
+COPY src ./src
+COPY config ./config
+COPY models ./models
+
+RUN pip install --no-cache-dir -e . \
+    && mkdir -p /app/data/audit /app/data/runs \
+    && chown -R switchboard:switchboard /app
+
+USER switchboard
+EXPOSE 8080
+
+# Ollama stays on the host; set SWITCHBOARD_OLLAMA_BASE_URL / config accordingly.
+CMD ["python", "-m", "switchboard", "serve"]

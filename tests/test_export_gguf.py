@@ -6,18 +6,18 @@ from pathlib import Path
 import httpx
 import pytest
 
-from hybridllm.config import load_config
-from hybridllm.export_gguf import ExportError, export_and_register, gguf_modelfile
+from switchboard.config import load_config
+from switchboard.export_gguf import ExportError, export_and_register, gguf_modelfile
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-HYBRID_TOML = REPO_ROOT / "config" / "hybrid.toml"
+SWITCHBOARD_TOML = REPO_ROOT / "config" / "switchboard.toml"
 
 
 @pytest.fixture
 def config(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
-    return load_config(HYBRID_TOML)
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "")
+    return load_config(SWITCHBOARD_TOML)
 
 
 def test_gguf_modelfile_points_at_checkpoint(tmp_path: Path) -> None:
@@ -81,7 +81,7 @@ def test_export_failure_is_export_error(config, tmp_path: Path) -> None:
 
 
 def test_default_exporter_search_prefers_q4_sibling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from hybridllm import export_gguf
+    from switchboard import export_gguf
 
     checkpoints = tmp_path / "checkpoints"
     sibling = tmp_path / "checkpoints_gguf"
@@ -112,7 +112,7 @@ def test_default_exporter_search_prefers_q4_sibling(tmp_path: Path, monkeypatch:
 
 
 def test_export_module_does_not_import_torch() -> None:
-    import hybridllm.export_gguf as module
+    import switchboard.export_gguf as module
 
     assert "torch" not in module.__dict__
     assert "unsloth" not in module.__dict__

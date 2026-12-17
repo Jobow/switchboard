@@ -6,12 +6,12 @@ from pathlib import Path
 import httpx
 import pytest
 
-from hybridllm.config import load_config
-from hybridllm.router import RouterError, route_prompt, stream_route_prompt
+from switchboard.config import load_config
+from switchboard.router import RouterError, route_prompt, stream_route_prompt
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-HYBRID_TOML = REPO_ROOT / "config" / "hybrid.toml"
+SWITCHBOARD_TOML = REPO_ROOT / "config" / "switchboard.toml"
 
 OLLAMA_CHAT = "http://127.0.0.1:11434/api/chat"
 UNSLOTH_CHAT = "http://127.0.0.1:8008/v1/chat/completions"
@@ -41,8 +41,8 @@ def _client(handler) -> httpx.Client:
 
 @pytest.fixture
 def config(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
-    return load_config(HYBRID_TOML)
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "")
+    return load_config(SWITCHBOARD_TOML)
 
 
 def _read_last_row(runs_dir: Path) -> dict:
@@ -56,7 +56,7 @@ def _read_last_row(runs_dir: Path) -> dict:
 def test_ollama_fake_http_writes_jsonl_with_tokens_and_latency(
     config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "")
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == OLLAMA_CHAT
@@ -94,7 +94,7 @@ def test_ollama_fake_http_writes_jsonl_with_tokens_and_latency(
 def test_unsloth_fake_http_maps_openai_usage(
     config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "")
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == UNSLOTH_CHAT
@@ -120,7 +120,7 @@ def test_unsloth_fake_http_maps_openai_usage(
 def test_missing_cloud_key_skips_escalation_and_stays_local(
     config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "")
     called: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -146,8 +146,8 @@ def test_missing_cloud_key_skips_escalation_and_stays_local(
 def test_local_failure_falls_back_to_cloud_when_key_is_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "test-key")
-    config = load_config(HYBRID_TOML)
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "test-key")
+    config = load_config(SWITCHBOARD_TOML)
     called: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -182,8 +182,8 @@ def test_local_failure_falls_back_to_cloud_when_key_is_set(
 def test_cloud_failure_falls_back_to_ollama_when_key_is_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "test-key")
-    config = load_config(HYBRID_TOML)
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "test-key")
+    config = load_config(SWITCHBOARD_TOML)
     called: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -214,7 +214,7 @@ def test_cloud_failure_falls_back_to_ollama_when_key_is_set(
 def test_local_failure_without_cloud_key_names_start_command(
     config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "")
 
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused", request=request)
@@ -233,11 +233,11 @@ def test_deadline_skips_fallback_when_budget_exhausted(
 ) -> None:
     from dataclasses import replace
 
-    import hybridllm.router as router_mod
+    import switchboard.router as router_mod
 
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "test-key")
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "test-key")
     config = replace(
-        load_config(HYBRID_TOML),
+        load_config(SWITCHBOARD_TOML),
         route_deadline_s=10,
         ollama_timeout_s=30,
         cloud_timeout_s=30,
@@ -283,7 +283,7 @@ def _ollama_stream_body(*parts: str, prompt_tokens: int = 3, completion_tokens: 
 def test_stream_route_emits_meta_tokens_done(
     config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "")
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert str(request.url) == OLLAMA_CHAT
@@ -304,15 +304,21 @@ def test_stream_route_emits_meta_tokens_done(
             runs_dir=tmp_path,
         )
     )
-    assert events[0]["type"] == "meta"
-    assert events[0]["route"] == "ollama"
+    assert events[0]["type"] == "status"
+    assert events[0]["phase"] == "thinking"
+    assert events[1]["type"] == "meta"
+    assert events[1]["route"] == "ollama"
     assert [e for e in events if e["type"] == "token"] == [
         {"type": "token", "text": "A"},
         {"type": "token", "text": "B"},
     ]
+    assert any(
+        e.get("type") == "status" and e.get("phase") == "generating" for e in events
+    )
     done = events[-1]
     assert done["type"] == "done"
     assert done["response"] == "AB"
+    assert done["total_tokens"] == done["prompt_tokens"] + done["completion_tokens"]
     row = _read_last_row(tmp_path)
     assert row["response"] == "AB"
     assert row["prompt"] == "again"
@@ -321,8 +327,8 @@ def test_stream_route_emits_meta_tokens_done(
 def test_stream_fallback_before_first_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "test-key")
-    config = load_config(HYBRID_TOML)
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "test-key")
+    config = load_config(SWITCHBOARD_TOML)
     calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -346,8 +352,10 @@ def test_stream_fallback_before_first_token(
         )
     )
     assert OLLAMA_CHAT in calls and CLOUD_CHAT in calls
-    assert events[0]["type"] == "meta"
-    assert events[0]["route"] == "cloud"
-    assert events[0]["fallback"] is True
+    assert events[0]["type"] == "status"
+    assert events[0]["phase"] == "thinking"
+    meta = next(e for e in events if e["type"] == "meta")
+    assert meta["route"] == "cloud"
+    assert meta["fallback"] is True
     assert events[-1]["type"] == "done"
     assert events[-1]["response"] == "C"

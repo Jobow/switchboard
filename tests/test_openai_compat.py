@@ -2,8 +2,8 @@ import json
 
 import httpx
 
-from hybridllm.clients.openai_compat import chat, chat_completions_url, chat_stream
-from hybridllm.system_prompt import SYSTEM_PROMPT
+from switchboard.clients.openai_compat import chat, chat_completions_url, chat_stream
+from switchboard.system_prompt import SYSTEM_PROMPT
 
 
 def test_openai_v1_base_appends_chat_completions() -> None:
@@ -47,6 +47,7 @@ def test_chat_stream_parses_sse_deltas() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content.decode("utf-8"))
         assert payload["stream"] is True
+        assert payload["stream_options"] == {"include_usage": True}
         return httpx.Response(200, content=body.encode("utf-8"))
 
     deltas = list(
@@ -59,7 +60,31 @@ def test_chat_stream_parses_sse_deltas() -> None:
     )
     assert [d.text for d in deltas if d.text] == ["Hi", "!"]
     assert deltas[-1].done is True
+    assert deltas[-1].prompt_tokens == 1
     assert deltas[-1].completion_tokens == 2
+
+
+def test_chat_stream_reads_usage_only_final_chunk() -> None:
+    body = (
+        'data: {"model":"gemini-3.5-flash-lite","choices":[{"delta":{"content":"Hi"}}]}\n\n'
+        'data: {"model":"gemini-3.5-flash-lite","choices":[],'
+        '"usage":{"prompt_tokens":9,"completion_tokens":4,"total_tokens":13}}\n\n'
+        "data: [DONE]\n\n"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body.encode("utf-8"))
+
+    deltas = list(
+        chat_stream(
+            httpx.Client(transport=httpx.MockTransport(handler)),
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+            model="gemini-3.5-flash-lite",
+            prompt="hi",
+        )
+    )
+    assert deltas[-1].prompt_tokens == 9
+    assert deltas[-1].completion_tokens == 4
 
 
 def test_chat_sends_max_tokens_and_system_message() -> None:

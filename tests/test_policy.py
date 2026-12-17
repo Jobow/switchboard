@@ -2,17 +2,17 @@ from pathlib import Path
 
 import pytest
 
-from hybridllm.config import load_config
-from hybridllm.policy import PolicyError, choose_route, score_prompt
+from switchboard.config import load_config
+from switchboard.policy import PolicyError, choose_route, score_prompt
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-HYBRID_TOML = REPO_ROOT / "config" / "hybrid.toml"
+SWITCHBOARD_TOML = REPO_ROOT / "config" / "switchboard.toml"
 
 
 @pytest.fixture
 def config():
-    return load_config(HYBRID_TOML)
+    return load_config(SWITCHBOARD_TOML)
 
 
 def test_easy_prompt_stays_on_local_backend(config) -> None:
@@ -34,9 +34,9 @@ def test_scored_policy_escalates_hard_prompts(config) -> None:
 def test_local_first_keeps_hard_prompts_local(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
-    toml = tmp_path / "hybrid.toml"
-    text = HYBRID_TOML.read_text(encoding="utf-8").replace(
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "")
+    toml = tmp_path / "switchboard.toml"
+    text = SWITCHBOARD_TOML.read_text(encoding="utf-8").replace(
         "local_first = false",
         "local_first = true",
         1,
@@ -63,8 +63,8 @@ def test_forced_route_is_honored(config, forced: str) -> None:
 
 
 def test_auto_uses_configured_local_backend(tmp_path: Path) -> None:
-    toml = tmp_path / "hybrid.toml"
-    text = HYBRID_TOML.read_text(encoding="utf-8").replace(
+    toml = tmp_path / "switchboard.toml"
+    text = SWITCHBOARD_TOML.read_text(encoding="utf-8").replace(
         'local_backend = "ollama"',
         'local_backend = "unsloth"',
         1,

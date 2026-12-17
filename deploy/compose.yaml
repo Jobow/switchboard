@@ -1,0 +1,68 @@
+# Switchboard stack: API + Next.js + MariaDB.
+# Ollama is NOT containerized — keep it on the Windows host GPU.
+# API reaches host Ollama via host.docker.internal:11434
+
+services:
+  db:
+    image: mariadb:11.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: switchboard
+      MYSQL_USER: switchboard
+      MYSQL_PASSWORD: ${SWITCHBOARD_DB_PASSWORD:-switchboard}
+      MYSQL_ROOT_PASSWORD: ${SWITCHBOARD_DB_ROOT_PASSWORD:-switchboard-root}
+    volumes:
+      - switchboard_db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file:
+      - ../.env
+    environment:
+      SWITCHBOARD_DB_HOST: db
+      SWITCHBOARD_DB_PORT: "3306"
+      SWITCHBOARD_DB_NAME: switchboard
+      SWITCHBOARD_DB_USER: switchboard
+      SWITCHBOARD_DB_PASSWORD: ${SWITCHBOARD_DB_PASSWORD:-switchboard}
+      # Override loopback Ollama URL from config for containers:
+      SWITCHBOARD_OLLAMA_BASE_URL: http://host.docker.internal:11434
+    volumes:
+      - ../config:/app/config:ro
+      - ../data/audit:/app/data/audit
+      - ../data/runs:/app/data/runs
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/ready')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      SWITCHBOARD_API_PROXY: http://api:8080
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  switchboard_db:

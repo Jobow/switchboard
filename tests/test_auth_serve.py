@@ -4,16 +4,16 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from hybridllm.audit import append_audit
-from hybridllm.auth import token_fingerprint, verify_bearer
-from hybridllm.config import load_config
-from hybridllm.rate_limit import RateLimiter
-from hybridllm.serve import create_app
-from hybridllm.store import ThreadStore
+from switchboard.audit import append_audit
+from switchboard.auth import token_fingerprint, verify_bearer
+from switchboard.config import load_config
+from switchboard.rate_limit import RateLimiter
+from switchboard.serve import create_app
+from switchboard.store import ThreadStore
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-HYBRID_TOML = REPO_ROOT / "config" / "hybrid.toml"
+SWITCHBOARD_TOML = REPO_ROOT / "config" / "switchboard.toml"
 
 
 def _failing_client() -> httpx.Client:
@@ -25,8 +25,8 @@ def _failing_client() -> httpx.Client:
 
 @pytest.fixture
 def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("HYBRID_API_TOKENS", "team-secret")
-    cfg = load_config(HYBRID_TOML)
+    monkeypatch.setenv("SWITCHBOARD_API_TOKENS", "team-secret")
+    cfg = load_config(SWITCHBOARD_TOML)
     object.__setattr__(cfg, "sqlite_path", str(tmp_path / "app.sqlite"))
     object.__setattr__(cfg, "audit_dir", str(tmp_path / "audit"))
     object.__setattr__(cfg, "ollama_timeout_s", 1)

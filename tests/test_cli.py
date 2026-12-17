@@ -8,13 +8,13 @@ import pytest
 
 from fastapi.testclient import TestClient
 
-from hybridllm.cli import main
-from hybridllm.config import load_config
-from hybridllm.serve import create_app
+from switchboard.cli import main
+from switchboard.config import load_config
+from switchboard.serve import create_app
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-HYBRID_TOML = REPO_ROOT / "config" / "hybrid.toml"
+SWITCHBOARD_TOML = REPO_ROOT / "config" / "switchboard.toml"
 
 OLLAMA_TAGS = "http://127.0.0.1:11434/api/tags"
 OLLAMA_CHAT = "http://127.0.0.1:11434/api/chat"
@@ -28,8 +28,8 @@ def _client(handler) -> httpx.Client:
 
 @pytest.fixture
 def config(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("HYBRID_CLOUD_API_KEY", "")
-    return load_config(HYBRID_TOML)
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "")
+    return load_config(SWITCHBOARD_TOML)
 
 
 def test_doctor_reports_ollama_up_and_unsloth_down(
@@ -232,7 +232,7 @@ def test_serve_root_returns_service_json(config) -> None:
     response = TestClient(app).get("/")
     assert response.status_code == 200
     body = response.json()
-    assert body["service"] == "hybridllm"
+    assert body["service"] == "switchboard"
     assert body["ui"] == "http://127.0.0.1:3000"
 
 
@@ -305,7 +305,7 @@ def test_chat_route_switch_and_exit(
 ) -> None:
     from io import StringIO
 
-    from hybridllm.cli import cmd_chat
+    from switchboard.cli import cmd_chat
 
     def handler(request: httpx.Request) -> httpx.Response:
         return _ollama_chat_ok()

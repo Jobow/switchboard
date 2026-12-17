@@ -1,221 +1,186 @@
-# hybridllm
+# Switchboard
 
-Host-only hybrid router for a Windows PC. Ollama serves the everyday local model. Unsloth lives in its own virtualenv for fine-tuning and experimental inference. The router stays Python in this repo. No Docker.
+**Host GPU LLM router for a Windows PC** — local Ollama for everyday chat, optional cloud escalation, and a team UI on the host.
 
-Open a new PowerShell after each installer so `PATH` updates. Run the commands below from the repo root.
+Accounts, threads, live streaming (status / thinking / tokens), and usage metrics. **Ollama stays on the host** (never Docker). API + UI + MariaDB run via Docker Compose or a local venv.
 
-## Layout
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11–3.13](https://img.shields.io/badge/python-3.11%E2%80%933.13-blue.svg)](pyproject.toml)
+[![Next.js](https://img.shields.io/badge/UI-Next.js-black.svg)](apps/web)
 
-| Path | Role |
+---
+
+## Why it exists
+
+Most “local LLM” setups are either a single model in a chat box, or a cloud-only stack. Switchboard sits in between:
+
+- **Local-first chat** — Ollama on the host GPU for day-to-day prompts
+- **Scored auto-routing** — length, code fences, cue words, and history can escalate to **Cloud** when it helps
+- **Team UI on the host** — FastAPI on `:8080`, Switchboard UI on `:3000`, MariaDB accounts, audit JSONL, rate limits
+- **Split environments** — router stays lightweight (no torch); optional Unsloth/torch live in `.venv-unsloth`
+
+Validated on modest laptop GPUs (e.g. 4 GB VRAM) with a small Qwen GGUF for responsive local replies.
+
+---
+
+## Features
+
+| Area | What you get |
 | --- | --- |
-| `config/hybrid.toml` | Ollama URL, model, Unsloth URL, cloud model, route policy |
-| `.env.example` | Copy to `.env`. Secrets: `HYBRID_CLOUD_API_KEY`, `HYBRID_API_TOKENS` |
-| `docs/TEAM_RUNBOOK.md` | LAN onboarding, token rotation, audit logs |
-| `scripts/install-ollama.ps1` | Official Windows Ollama install and port check |
-| `scripts/check-ollama.ps1` | Re-run `ollama --version` and the port 11434 check |
-| `scripts/install-host.ps1` | Python 3.13, uv, Git, NVIDIA check, pull the configured model |
-| `models/Modelfile` | Template used when a model is registered with Ollama |
-| `data/runs` | Experiment JSONL logs |
-| `data/checkpoints` | Fine-tune checkpoints and GGUF exports |
-| `data/datasets` | Training datasets |
-| `web/` | Next.js chat UI (`npm run dev` on port 3000) |
-| `scripts/dev-ui.ps1` | Starts the Next.js UI (API must already be on :8080) |
-| `.venv` | Router environment. No torch. |
-| `.venv-unsloth` | Unsloth environment. Torch stays here. |
+| **Routing** | `auto` policy or forced **Local** / **Cloud**; local↔cloud fallback; wall-clock route deadline |
+| **Profiles** | `chat` / `code` / `concise` — system prompt, temperature, token caps |
+| **Streaming** | SSE phases (`status`, `thinking`, `token`, `done`) with Time / Tokens in the UI |
+| **CLI** | `switchboard` / `sb` — `doctor`, `once`, `batch`, `chat`, `serve`, `local stop`, `models register` |
+| **API** | `POST /route`, SSE `/route/stream`, `/status`, `/metrics`, threads, attachments |
+| **UI** | Register/login, multi-turn streaming, attachments, routing controls, usage page |
+| **Team safety** | Bearer tokens and/or session cookies, rate limit, audit logs (prompts off by default), secret redaction |
+| **Unsloth path** | Separate venv, serve on `:8008`, GGUF export → register with Ollama |
+| **Evals** | Offline golden routes in `evals/golden_routes.jsonl` |
 
-Ollama itself is a host install. Model weights stay in Ollama's cache.
+---
 
-## Two virtualenvs
+## Architecture
 
-| Environment | Python | Role |
-| --- | --- | --- |
-| `.venv` | `.\.venv\Scripts\python.exe` | Router CLI, config, doctor, once, batch, serve. Must import `hybridllm.router` without torch. |
-| `.venv-unsloth` | `.\.venv-unsloth\Scripts\python.exe` | Unsloth, torch, serve on port 8008, GGUF export. |
-
-Keep the two environments separate. Install the router first. Install Unsloth only in `.venv-unsloth`.
-
-## Install Ollama
-
-Official Windows install from [https://ollama.com/download/windows](https://ollama.com/download/windows):
-
-```powershell
-irm https://ollama.com/install.ps1 | iex
+```text
+  Browser                      Host PC
+  ┌─────────────────┐          ┌──────────────────────────────────────┐
+  │ Switchboard UI  │  proxy   │ FastAPI switchboard :8080              │
+  │ Next.js :3000   │ ───────► │  auth · rate limit · audit · threads │
+  └─────────────────┘          │         │                            │
+                               │    ┌────┴────┬────────────┐          │
+                               │    ▼         ▼            ▼          │
+                               │ Ollama    Unsloth*     Cloud API     │
+                               │ :11434    :8008        (optional)    │
+                               │    │                                 │
+                               │ MariaDB (accounts) / SQLite fallback │
+                               └──────────────────────────────────────┘
+  * One GPU holder at a time — unload Ollama before starting Unsloth.
 ```
 
-The repo wrapper runs the same installer, then checks the version and port:
+---
+
+## Quick start (Compose)
+
+Open a **new PowerShell** after installers so `PATH` updates. Run from the repo root.
 
 ```powershell
-.\scripts\install-ollama.ps1
-```
+# 1) Ollama on the host + a small local model
+.\scripts\host\install-ollama.ps1
+ollama pull qwen2.5:1.5b-hybrid
 
-Done when `ollama --version` prints a version and `http://127.0.0.1:11434` answers. Re-check with:
-
-```powershell
-.\scripts\check-ollama.ps1
-```
-
-Leave Ollama running for everyday routing.
-
-## Install Python, uv, and Git
-
-```powershell
-winget install -e --id Python.Python.3.13
-winget install --id astral-sh.uv -e
-winget install --id Git.Git -e --source winget
-```
-
-Python 3.13 is the interpreter for both virtual environments. Done when `python --version`, `uv --version`, and `git --version` each print a version, and `python --version` reports 3.13.
-
-## Pull the default local model
-
-```powershell
-ollama pull qwen2.5:3b
-```
-
-Done when `ollama list` includes `qwen2.5:3b`.
-
-The host script installs or confirms the toolchain, prints `nvidia-smi`, then pulls the model named in `config/hybrid.toml`:
-
-```powershell
-.\scripts\install-host.ps1
-```
-
-## Config
-
-Edit [`config/hybrid.toml`](config/hybrid.toml). Defaults:
-
-- `local_backend = "ollama"`
-- Ollama `http://127.0.0.1:11434`, model `qwen2.5:3b`
-- Unsloth `http://127.0.0.1:8008`, Hugging Face model `unsloth/Qwen2.5-3B-Instruct`
-- Cloud `https://generativelanguage.googleapis.com/v1beta/openai/`, model `gemini-4-hydrogen`
-
-Copy `.env.example` to `.env` when you have a cloud API key. Leave the key empty to keep every prompt on the local server.
-
-## Router virtualenv
-
-```powershell
-uv venv .venv --python 3.13
-.\.venv\Scripts\activate
-uv pip install -e ".[dev]"
+# 2) Env (never commit .env)
 Copy-Item .env.example .env
-hybridllm doctor
+# Edit .env: SWITCHBOARD_API_TOKENS, optional SWITCHBOARD_CLOUD_API_KEY,
+# and SWITCHBOARD_DB_* (Compose fills DB host; set passwords as needed)
+
+# 3) API + web + MariaDB (Ollama stays on the host)
+.\scripts\stack\compose-up.ps1
 ```
 
-Without activating the venv:
+Open `http://127.0.0.1:3000` (or `http://<host-ip>:3000` from another machine on the same private network).
+
+Stop with `.\scripts\stack\compose-down.ps1`.
+
+### Alternative: local venv (no Docker)
 
 ```powershell
 uv venv .venv --python 3.13
 uv pip install --python .\.venv\Scripts\python.exe -e ".[dev]"
 Copy-Item .env.example .env
-.\.venv\Scripts\hybridllm.exe doctor
+.\.venv\Scripts\switchboard.exe doctor
+.\scripts\stack\dev-stack.ps1
 ```
 
-`hybridllm doctor` reports Ollama reachable. Unsloth down is expected while the Unsloth server is stopped.
+UI details: [`apps/web/README.md`](apps/web/README.md).
 
-The load check prints `ollama`:
+---
+
+## Layout
+
+| Path | Role |
+| --- | --- |
+| `config/switchboard.toml` | Ollama URL, model, Unsloth URL, cloud model, route policy |
+| `.env.example` | Template for cloud key, team tokens, DB |
+| `scripts/host/` | Ollama + host toolchain installers |
+| `scripts/stack/` | Dev stack, UI-only, Compose up/down |
+| `apps/web/` | Switchboard Next.js UI |
+| `deploy/` | Compose + Dockerfiles (api, web, db — no Ollama) |
+| `evals/` | Golden route cases |
+| `src/switchboard/` | Router, API, CLI, clients |
+| `data/` | Runs, audit, checkpoints (gitignored contents) |
+
+---
+
+## Config & secrets
+
+Edit [`config/switchboard.toml`](config/switchboard.toml) for models, timeouts, and routing policy.
+
+Defaults today:
+
+| Backend | Config | Example |
+| --- | --- | --- |
+| **Local** | `[ollama].model` | `qwen2.5:1.5b-hybrid` |
+| **Cloud** | `[cloud].model` | `gemini-3.5-flash-lite` (OpenAI-compatible Gemini URL) |
+
+Copy `.env.example` → `.env`. **Never commit `.env`.**
+
+| Variable | Purpose |
+| --- | --- |
+| `SWITCHBOARD_CLOUD_API_KEY` | Optional cloud OpenAI-compatible key |
+| `SWITCHBOARD_API_TOKENS` | Comma-separated bearer tokens (required when `[auth].enabled`) |
+| `SWITCHBOARD_DB_*` | MariaDB for UI register/login |
+| `SWITCHBOARD_OLLAMA_BASE_URL` | Optional override (Compose uses `host.docker.internal:11434`) |
+
+Leave the cloud key empty to keep prompts local-only. Without `SWITCHBOARD_DB_NAME` (and a reachable DB), UI auth returns `503`; CLI and bearer `POST /route` still work.
+
+---
+
+## Prompting
+
+**Team on this host**
 
 ```powershell
-.\.venv\Scripts\python.exe -c "from hybridllm.config import load_config; print(load_config().local_backend)"
+.\scripts\stack\compose-up.ps1
+# or: .\scripts\stack\dev-stack.ps1
 ```
 
-The router environment imports without torch:
+Teammates open `http://<host-ip>:3000`. Share a bearer token from `SWITCHBOARD_API_TOKENS` for API clients; UI users register/sign in when MariaDB is configured.
+
+**CLI** (venv install)
 
 ```powershell
-.\.venv\Scripts\python.exe -c "import hybridllm.router; print('router ok')"
+.\scripts\host\prompt.ps1 "What is 2+2?"
+.\.venv\Scripts\sb.exe once --json "What is 2+2?"
+.\.venv\Scripts\sb.exe chat
 ```
 
-## Unsloth virtualenv
-
-Install `torchao` first on Windows. Keep this env separate from `.venv`. Docs: [Windows install](https://unsloth.ai/docs/get-started/install/windows-installation), [pip install](https://unsloth.ai/docs/get-started/install/pip-install).
+**Tests**
 
 ```powershell
-uv venv .venv-unsloth --python 3.13
-.\.venv-unsloth\Scripts\activate
-uv pip install torchao
-uv pip install unsloth --torch-backend=auto
-python -c "import unsloth; print('unsloth ok')"
+.\.venv\Scripts\python.exe -m pytest
+cd apps\web; npm test
 ```
 
-On this PC, `--torch-backend=auto` selected an XPU wheel and left a stub Unsloth package. The CUDA install that worked here:
+---
 
-```powershell
-uv venv .venv-unsloth --python 3.13
-uv pip install --python .\.venv-unsloth\Scripts\python.exe torchao
-uv pip install --python .\.venv-unsloth\Scripts\python.exe unsloth --torch-backend=cu126
-uv pip install --python .\.venv-unsloth\Scripts\python.exe fastapi uvicorn
-uv pip install --python .\.venv-unsloth\Scripts\python.exe -e .
-.\.venv-unsloth\Scripts\python.exe -c "import unsloth; print('unsloth ok')"
-```
+## Stack
 
-That command installed Unsloth 2026.12.9 and `torch 2.14.1+cu126`.
+| Layer | Tech |
+| --- | --- |
+| Router | Python 3.11–3.13, FastAPI, uvicorn, httpx |
+| Local | Ollama (host); optional Unsloth + torch |
+| Cloud | OpenAI-compatible HTTP (e.g. Gemini) |
+| UI | Next.js, React, Tailwind |
+| Persistence | MariaDB (accounts/threads) or SQLite threads |
+| Deploy | Docker Compose (`deploy/`) for api + web + db |
+| Tooling | uv, pytest, Vitest, PowerShell scripts |
 
-## One GPU at a time
+---
 
-Only one local server holds the GPU.
+## Contributing
 
-1. Everyday routing uses Ollama.
-2. Before Unsloth, unload Ollama: `.\.venv\Scripts\hybridllm.exe local stop`
-3. Start Unsloth with `.\.venv-unsloth\Scripts\python.exe -m hybridllm.unsloth_serve` on port 8008.
-4. Stop the Unsloth process before routing through Ollama again.
-5. Export GGUF with `.\.venv-unsloth\Scripts\python.exe -m hybridllm.export_gguf`, then keep Unsloth stopped.
+Issues and PRs welcome. See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md).
 
-This PC has a GeForce 940M, compute capability 5.0, 4 GB VRAM, driver 582.78. Unsloth can load the 4-bit model. Generation fails in bitsandbytes (`named symbol not found` in `ops.cu`). Keep the Unsloth server stopped and route through Ollama. The exported GGUF is registered as `qwen2.5:3b-hybrid`. Use `qwen2.5:3b` or `qwen2.5:3b-hybrid` for the live check.
+## License
 
-## Prompting (no Cursor)
-
-With Ollama running and Unsloth stopped.
-
-### Team LAN
-
-Small-team mode: API binds `0.0.0.0:8080`, bearer auth via `HYBRID_API_TOKENS`, Next.js proxies `/api/hybrid/*` same-origin, threads in `data/app.sqlite`, audit JSONL under `data/audit/`.
-
-```powershell
-# In .env: HYBRID_API_TOKENS=your-shared-token
-.\scripts\dev-stack.ps1
-```
-
-Teammates open `http://<host-lan-ip>:3000`, paste the token in **Settings**, then chat. Full steps: [`docs/TEAM_RUNBOOK.md`](docs/TEAM_RUNBOOK.md).
-
-### Web UI (Next.js + API)
-
-Two processes: Python API on `:8080`, Next.js UI on `:3000`.
-
-```powershell
-.\.venv\Scripts\hybridllm.exe serve
-```
-
-In a second terminal:
-
-```powershell
-.\scripts\dev-ui.ps1
-```
-
-Or start both with `.\scripts\dev-stack.ps1`.
-
-Open [http://127.0.0.1:3000](http://127.0.0.1:3000/). The UI is a MaterialM Tailwind dashboard: **Chat** (`/`) and **Usage** (`/usage`). It talks to `/api/hybrid/...` (rewritten to the API). Multi-turn streaming, thread sidebar, profiles (`chat` / `code` / `concise`), Settings for the team bearer token. Non-streaming `POST /route` remains for CLI.
-
-### CLI
-
-```powershell
-.\scripts\prompt.ps1 "What is 2+2?"
-.\.venv\Scripts\hlm.exe "What is 2+2?"
-.\.venv\Scripts\hlm.exe once --json "What is 2+2?"
-.\.venv\Scripts\hlm.exe chat
-```
-
-Human output is the answer plus a routing footer. Use `--json` for machine JSON. Runs append to `data/runs/runs-YYYYMMDD.jsonl`.
-
-### Policy knobs
-
-In `config/hybrid.toml`:
-
-- `local_first = false` — scored auto routing (length, code fences, cues, history); set `true` to pin auto to local
-- `cloud_score_threshold` — escalate to cloud when score ≥ threshold
-- Profiles set per-request system prompt, temperature, and `max_completion_tokens` (chat 512 / code 1024 / concise 128; higher caps cost VRAM/latency on 3B)
-- `route_deadline_seconds = 90` — wall-clock budget for primary + fallback
-
-Cloud remains available as a forced `--route cloud` or as failure fallback when `HYBRID_CLOUD_API_KEY` is set. The MCP-era tree is preserved on GitHub `main` / tag `mcp-baseline`.
-
-### Offline evals
-
-Golden route cases live in `evals/golden_routes.jsonl`. Run via pytest (`tests/test_eval_harness.py`) or the snippet in the team runbook.
+[MIT](LICENSE) © Jobow
