@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import Cookie, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
+from fastapi import Body, Cookie, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
@@ -18,14 +19,16 @@ from pydantic import BaseModel, Field, model_validator
 from switchboard.audit import append_audit
 from switchboard.auth import token_fingerprint, verify_bearer
 from switchboard.config import ALLOWED_PROFILES, SwitchboardConfig, load_config
-from switchboard.directory import TeamDirectory, UserSettings
+from switchboard.directory import AccountUser, TeamDirectory, UserSettings
 from switchboard.gate import GateFullError, RouteGate
 from switchboard.maria_store import MariaDirectory
 from switchboard.passwords import CredentialError
 from switchboard.metrics import summarize_audit
 from switchboard.rate_limit import RateLimiter
 from switchboard.messages import last_user_text
+from switchboard.roles import ADMIN_ROLES, BEARER_EFFECTIVE_ROLE, OPS_ROLES, normalize_role
 from switchboard.router import RouterError, route_prompt, stream_route_prompt
+from switchboard.runtime_config import RuntimeConfigStore, bootstrap_admin_from_env
 from switchboard.status import status_payload
 from switchboard.store import ThreadStore
 from switchboard.uploads import UploadError, excerpt_from_upload
@@ -46,6 +49,18 @@ _METRICS_CACHE_TTL_S = 5.0
 class ChatMessage(BaseModel):
     role: str
     content: str = ""
+
+
+class AdminUserCreate(BaseModel):
+    username: str
+    password: str
+    role: str = "user"
+
+
+class AdminUserPatch(BaseModel):
+    role: str | None = None
+    is_active: bool | None = None
+    password: str | None = None
 
 
 class RouteRequest(BaseModel):
@@ -124,13 +139,24 @@ def create_app(
     store: ThreadStore | None = None,
     directory: TeamDirectory | MariaDirectory | None = None,
 ) -> FastAPI:
-    settings = config if config is not None else load_config()
+    base_settings = config if config is not None else load_config()
+    runtime = RuntimeConfigStore(base_settings)
+    if directory is not None:
+        runtime.bootstrap_from_directory(directory)
+        try:
+            bootstrap_admin_from_env(directory)
+        except CredentialError:
+            pass
     root = _repo_root()
 
     def _resolve_path(raw: str) -> Path:
         path = Path(raw)
         return path if path.is_absolute() else root / path
 
+    def _settings() -> SwitchboardConfig:
+        return runtime.effective
+
+    settings = _settings()
     audit_dir = _resolve_path(settings.audit_dir)
     thread_store = store or ThreadStore(_resolve_path(settings.sqlite_path))
     limiter = RateLimiter(requests_per_minute=settings.rate_limit_per_minute)
@@ -138,8 +164,11 @@ def create_app(
         local_inflight=settings.local_inflight,
         cloud_inflight=settings.cloud_inflight,
     )
+
     secrets = tuple(
-        secret for secret in (settings.cloud_api_key, *settings.api_tokens) if secret
+        secret
+        for secret in (base_settings.cloud_api_key, *base_settings.api_tokens)
+        if secret
     )
     metrics_cache: dict[str, Any] = {"at": 0.0, "data": None}
 
@@ -159,9 +188,22 @@ def create_app(
 
     app = FastAPI(title="switchboard")
     app.state.settings = settings
+    app.state.runtime = runtime
     app.state.store = thread_store
     app.state.gate = gate
     app.state.http_client = shared_client
+
+    def _on_config_reload(cfg: SwitchboardConfig) -> None:
+        nonlocal limiter, gate
+        limiter = RateLimiter(requests_per_minute=cfg.rate_limit_per_minute)
+        gate = RouteGate(
+            local_inflight=cfg.local_inflight,
+            cloud_inflight=cfg.cloud_inflight,
+        )
+        app.state.settings = cfg
+        app.state.gate = gate
+
+    runtime.subscribe(_on_config_reload)
 
     @app.on_event("shutdown")
     def _shutdown_client() -> None:
@@ -184,15 +226,18 @@ def create_app(
             return await call_next(request)
         token = ""
         user_id = ""
+        account_role = ""
         session_token = request.cookies.get(SESSION_COOKIE, "")
         if directory is not None and session_token:
             account = await asyncio.to_thread(directory.user_for_token, session_token)
             if account is not None:
                 user_id = account.id
                 token = f"user:{account.username}"
-        if not user_id and settings.auth_enabled:
+                account_role = account.role
+        live = _settings()
+        if not user_id and live.auth_enabled:
             matched = verify_bearer(
-                request.headers.get("Authorization"), settings.api_tokens
+                request.headers.get("Authorization"), live.api_tokens
             )
             if matched is None:
                 return Response(
@@ -203,11 +248,13 @@ def create_app(
                     media_type="application/json",
                 )
             token = matched
-        elif not settings.auth_enabled and not user_id:
+            account_role = BEARER_EFFECTIVE_ROLE
+        elif not live.auth_enabled and not user_id:
             token = ""
         request.state.user_id = user_id
         request.state.api_token = token
         request.state.token_fp = token_fingerprint(token) if token else ""
+        request.state.role = account_role
         return await call_next(request)
 
     def _require_route_budget(request: Request) -> None:
@@ -233,8 +280,8 @@ def create_app(
             await asyncio.to_thread(
                 ollama_client.list_models,
                 shared_client,
-                base_url=settings.ollama_base_url,
-                timeout=float(settings.status_timeout_s),
+                base_url=_settings().ollama_base_url,
+                timeout=float(_settings().status_timeout_s),
             )
             detail["ollama"] = True
         except Exception as exc:
@@ -256,7 +303,7 @@ def create_app(
 
     @app.get("/status")
     def status() -> dict[str, Any]:
-        payload = status_payload(settings, shared_client)
+        payload = status_payload(_settings(), shared_client)
         return {"success": True, "data": payload, "error": None}
 
     @app.get("/metrics")
@@ -280,15 +327,21 @@ def create_app(
             raise HTTPException(status_code=503, detail="account directory is not configured")
         return directory
 
-    def _session_body(accounts: TeamDirectory, user_id: str, username: str) -> dict[str, Any]:
+    def _session_body(accounts: TeamDirectory | MariaDirectory, user: AccountUser) -> dict[str, Any]:
         return {
             "success": True,
             "data": {
-                "user": {"id": user_id, "username": username},
-                "settings": accounts.settings_for(user_id).as_dict(),
+                "user": user.as_dict(),
+                "settings": accounts.settings_for(user.id).as_dict(),
             },
             "error": None,
         }
+
+    def _require_roles(request: Request, allowed: frozenset[str]) -> str:
+        role = str(getattr(request.state, "role", "") or "")
+        if not role or role not in allowed:
+            raise HTTPException(status_code=403, detail="forbidden")
+        return role
 
     def _with_cookie(payload: dict[str, Any], token: str) -> Response:
         response = Response(
@@ -306,13 +359,15 @@ def create_app(
         return response
 
     @app.post("/auth/register")
-    def register(body: AuthBody) -> Response:
-        accounts = _require_directory()
-        try:
-            user, token = accounts.register(body.username, body.password)
-        except CredentialError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return _with_cookie(_session_body(accounts, user.id, user.username), token)
+    def register(_body: AuthBody) -> JSONResponse:
+        return JSONResponse(
+            {
+                "success": False,
+                "data": None,
+                "error": "registration_disabled",
+            },
+            status_code=403,
+        )
 
     @app.post("/auth/login")
     def login(body: AuthBody) -> Response:
@@ -321,7 +376,7 @@ def create_app(
             user, token = accounts.login(body.username, body.password)
         except CredentialError as exc:
             raise HTTPException(status_code=401, detail=str(exc)) from exc
-        return _with_cookie(_session_body(accounts, user.id, user.username), token)
+        return _with_cookie(_session_body(accounts, user), token)
 
     @app.post("/auth/logout")
     def logout(
@@ -343,7 +398,7 @@ def create_app(
         user = accounts.user_for_token(token)
         if user is None:
             raise HTTPException(status_code=401, detail="unauthorized")
-        return _session_body(accounts, user.id, user.username)
+        return _session_body(accounts, user)
 
     @app.put("/auth/settings")
     def put_settings(body: SettingsBody, request: Request) -> dict[str, Any]:
@@ -490,6 +545,7 @@ def create_app(
         token_fp = getattr(request.state, "token_fp", "")
         audit_prompt = _audit_prompt(body)
         try:
+            live = _settings()
             result = route_prompt(
                 body.prompt,
                 route=body.route,
@@ -501,9 +557,9 @@ def create_app(
                     if body.messages
                     else None
                 ),
-                config=settings,
+                config=live,
                 http_client=shared_client,
-                gate=gate,
+                gate=app.state.gate,
             )
         except GateFullError as exc:
             raise HTTPException(status_code=429, detail=str(exc)) from exc
@@ -516,7 +572,7 @@ def create_app(
                 success=False,
                 error=str(exc),
                 prompt=audit_prompt,
-                log_prompts=settings.audit_log_prompts,
+                log_prompts=_settings().audit_log_prompts,
                 secrets=secrets,
                 latency_ms=(time.perf_counter() - started) * 1000,
             )
@@ -529,7 +585,7 @@ def create_app(
             model=result.model,
             success=True,
             prompt=audit_prompt,
-            log_prompts=settings.audit_log_prompts,
+            log_prompts=_settings().audit_log_prompts,
             secrets=secrets,
             latency_ms=result.latency_ms,
             prompt_tokens=result.prompt_tokens,
@@ -559,21 +615,74 @@ def create_app(
             success = False
             error_message = ""
             stream = None
+            # Iterate the sync router on a worker thread so next()/Ollama waits
+            # do not block the event loop (SSE heartbeats must flush promptly).
+            loop = asyncio.get_running_loop()
+            queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+            cancel = threading.Event()
+
+            def produce() -> None:
+                local_stream = None
+                try:
+                    local_stream = stream_route_prompt(
+                        raw_messages,
+                        route=body.route,
+                        profile=body.profile,
+                        temperature=body.temperature,
+                        max_completion_tokens=body.max_completion_tokens,
+                        config=_settings(),
+                        http_client=shared_client,
+                        gate=app.state.gate,
+                        should_cancel=cancel.is_set,
+                    )
+                    for event in local_stream:
+                        if cancel.is_set():
+                            break
+                        asyncio.run_coroutine_threadsafe(
+                            queue.put(("event", event)),
+                            loop,
+                        ).result(timeout=120)
+                    asyncio.run_coroutine_threadsafe(
+                        queue.put(("end", None)),
+                        loop,
+                    ).result(timeout=30)
+                except Exception as exc:  # noqa: BLE001 — surface on SSE
+                    asyncio.run_coroutine_threadsafe(
+                        queue.put(("error", exc)),
+                        loop,
+                    ).result(timeout=30)
+                finally:
+                    if local_stream is not None:
+                        close = getattr(local_stream, "close", None)
+                        if callable(close):
+                            try:
+                                close()
+                            except Exception:
+                                pass
+
+            worker = threading.Thread(target=produce, name="route-stream", daemon=True)
+            worker.start()
             try:
-                stream = stream_route_prompt(
-                    raw_messages,
-                    route=body.route,
-                    profile=body.profile,
-                    temperature=body.temperature,
-                    max_completion_tokens=body.max_completion_tokens,
-                    config=settings,
-                    http_client=shared_client,
-                    gate=gate,
-                )
-                for event in stream:
+                while True:
                     if await request.is_disconnected():
+                        cancel.set()
                         error_message = "client disconnected"
                         break
+                    try:
+                        kind, value = await asyncio.wait_for(queue.get(), timeout=1.0)
+                    except asyncio.TimeoutError:
+                        continue
+                    if kind == "end":
+                        break
+                    if kind == "error":
+                        exc = value
+                        if isinstance(exc, GateFullError):
+                            error_message = str(exc)
+                        else:
+                            error_message = str(exc)
+                        yield _sse({"type": "error", "message": error_message})
+                        break
+                    event = value
                     if event.get("type") == "done":
                         success = True
                         final_route = str(event.get("route") or final_route)
@@ -585,19 +694,10 @@ def create_app(
                     if event.get("type") == "meta":
                         event = {**event, "profile": body.profile}
                     yield _sse(event)
-                    # Let the event loop flush each SSE chunk to the client.
                     await asyncio.sleep(0)
-            except GateFullError as exc:
-                error_message = str(exc)
-                yield _sse({"type": "error", "message": error_message})
-            except Exception as exc:
-                error_message = str(exc)
-                yield _sse({"type": "error", "message": error_message})
             finally:
-                if stream is not None:
-                    close = getattr(stream, "close", None)
-                    if callable(close):
-                        close()
+                cancel.set()
+                stream = None
                 append_audit(
                     audit_dir=audit_dir,
                     event="route_stream",
@@ -607,7 +707,7 @@ def create_app(
                     success=success,
                     error=error_message,
                     prompt=audit_prompt,
-                    log_prompts=settings.audit_log_prompts,
+                    log_prompts=_settings().audit_log_prompts,
                     secrets=secrets,
                     latency_ms=(time.perf_counter() - started) * 1000,
                     prompt_tokens=prompt_tokens or None,
@@ -618,10 +718,146 @@ def create_app(
             event_source(),
             media_type="text/event-stream",
             headers={
-                "Cache-Control": "no-cache",
+                "Cache-Control": "no-cache, no-transform",
                 "Connection": "keep-alive",
                 "X-Accel-Buffering": "no",
             },
         )
+
+    @app.get("/admin/users")
+    def admin_list_users(request: Request) -> dict[str, Any]:
+        _require_roles(request, OPS_ROLES)
+        accounts = _require_directory()
+        return {
+            "success": True,
+            "data": [u.as_dict() for u in accounts.list_users()],
+            "error": None,
+        }
+
+    @app.post("/admin/users")
+    def admin_create_user(payload: AdminUserCreate, request: Request) -> dict[str, Any]:
+        _require_roles(request, ADMIN_ROLES)
+        accounts = _require_directory()
+        try:
+            user, _ = accounts.create_user(
+                payload.username,
+                payload.password,
+                role=payload.role,
+                created_by=str(getattr(request.state, "user_id", "") or None),
+            )
+        except (CredentialError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        append_audit(
+            audit_dir=audit_dir,
+            event="admin_user_create",
+            token_fp=getattr(request.state, "token_fp", ""),
+            route="admin",
+            success=True,
+            prompt=user.username,
+            log_prompts=False,
+            secrets=secrets,
+        )
+        return {"success": True, "data": user.as_dict(), "error": None}
+
+    @app.patch("/admin/users/{user_id}")
+    def admin_patch_user(
+        user_id: str, payload: AdminUserPatch, request: Request
+    ) -> dict[str, Any]:
+        _require_roles(request, ADMIN_ROLES)
+        accounts = _require_directory()
+        if payload.role is not None:
+            try:
+                normalize_role(payload.role)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            user = accounts.update_user(
+                user_id,
+                role=payload.role,
+                is_active=payload.is_active,
+                password=payload.password,
+            )
+        except (CredentialError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        append_audit(
+            audit_dir=audit_dir,
+            event="admin_user_patch",
+            token_fp=getattr(request.state, "token_fp", ""),
+            route="admin",
+            success=True,
+            prompt=user_id,
+            log_prompts=False,
+            secrets=secrets,
+        )
+        return {"success": True, "data": user.as_dict(), "error": None}
+
+    @app.get("/admin/routing")
+    def admin_get_routing(request: Request) -> dict[str, Any]:
+        _require_roles(request, OPS_ROLES)
+        return {"success": True, "data": runtime.routing_document(), "error": None}
+
+    @app.put("/admin/routing")
+    def admin_put_routing(
+        request: Request, payload: dict[str, Any] = Body(...)
+    ) -> dict[str, Any]:
+        _require_roles(request, OPS_ROLES)
+        try:
+            data = runtime.update_routing(
+                payload,
+                directory=directory,
+                updated_by=str(getattr(request.state, "user_id", "") or None),
+            )
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        append_audit(
+            audit_dir=audit_dir,
+            event="admin_routing_put",
+            token_fp=getattr(request.state, "token_fp", ""),
+            route="admin",
+            success=True,
+            prompt=None,
+            log_prompts=False,
+            secrets=secrets,
+        )
+        return {"success": True, "data": data, "error": None}
+
+    @app.post("/admin/routing/reset")
+    def admin_reset_routing(request: Request) -> dict[str, Any]:
+        _require_roles(request, OPS_ROLES)
+        data = runtime.reset_routing(
+            directory=directory,
+            updated_by=str(getattr(request.state, "user_id", "") or None),
+        )
+        return {"success": True, "data": data, "error": None}
+
+    @app.get("/admin/host")
+    def admin_get_host(request: Request) -> dict[str, Any]:
+        _require_roles(request, OPS_ROLES)
+        return {"success": True, "data": runtime.host_document(), "error": None}
+
+    @app.put("/admin/host")
+    def admin_put_host(
+        request: Request, payload: dict[str, Any] = Body(...)
+    ) -> dict[str, Any]:
+        _require_roles(request, OPS_ROLES)
+        try:
+            data = runtime.update_host(
+                payload,
+                directory=directory,
+                updated_by=str(getattr(request.state, "user_id", "") or None),
+            )
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        append_audit(
+            audit_dir=audit_dir,
+            event="admin_host_put",
+            token_fp=getattr(request.state, "token_fp", ""),
+            route="admin",
+            success=True,
+            prompt=None,
+            log_prompts=False,
+            secrets=secrets,
+        )
+        return {"success": True, "data": data, "error": None}
 
     return app

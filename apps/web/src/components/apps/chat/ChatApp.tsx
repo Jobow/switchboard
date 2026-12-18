@@ -2,25 +2,16 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import ResponseCard from "@/components/shared/ResponseCard";
-import {
-  apiFetch,
-  getApiBase,
-  profileLabel,
-  routeLabel,
-  type ProfileChoice,
-  type RouteChoice,
-} from "@/lib/api";
-import { readSse } from "@/lib/sse";
+import { apiFetch, profileLabel, routeLabel } from "@/lib/api";
 import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
-import type { ChatMessage, ThreadSummary } from "@/components/chat/types";
+import type { ChatMessage } from "@/components/chat/types";
+import { useAttachments } from "@/hooks/useAttachments";
+import { useChatStream } from "@/hooks/useChatStream";
+import { useThreads } from "@/hooks/useThreads";
 import ThreadSidebar from "./ThreadSidebar";
 import ChatComposer from "./ChatComposer";
 import ModelParametersPanel from "./ModelParametersPanel";
-import {
-  ATTACH_MAX_BYTES,
-  isAllowedAttachmentName,
-} from "@/lib/attachments";
 
 const STARTERS = [
   {
@@ -40,66 +31,24 @@ function newId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-type PendingFile = {
-  id: string;
-  filename: string;
-  excerpt: string;
-  bytes?: number;
-};
-
 export default function ChatApp() {
   const {
     token,
     routing,
-    saveRouting,
     paramsPanelOpen,
     setParamsPanelOpen,
     refreshMeta,
+    status,
   } = useApp();
   const { showToast } = useToast();
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
-  const [attachments, setAttachments] = useState<PendingFile[]>([]);
-  const [uploading, setUploading] = useState(false);
-  const [waiting, setWaiting] = useState(false);
-  const [threads, setThreads] = useState<ThreadSummary[]>([]);
-  const [threadsLoading, setThreadsLoading] = useState(false);
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
-  const [mobileOpen, setMobileOpen] = useState(false);
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameTitle, setRenameTitle] = useState("");
   const [deleteId, setDeleteId] = useState<string | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
+  const [slowLocalHint, setSlowLocalHint] = useState(false);
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-
-  const loadThreads = useCallback(async () => {
-    if (!token) {
-      setThreads([]);
-      return;
-    }
-    setThreadsLoading(true);
-    try {
-      const response = await apiFetch("/threads", token);
-      if (response.ok) {
-        const body = await response.json();
-        setThreads(body.data as ThreadSummary[]);
-      }
-    } finally {
-      setThreadsLoading(false);
-    }
-  }, [token]);
-
-  useEffect(() => {
-    void loadThreads();
-  }, [loadThreads]);
-
-  useEffect(() => {
-    scrollRef.current?.scrollTo({
-      top: scrollRef.current.scrollHeight,
-      behavior: "smooth",
-    });
-  }, [messages]);
+  const waitStartedAt = useRef<number | null>(null);
 
   const persistMessages = useCallback(
     (threadId: string, nextMessages: ChatMessage[]) => {
@@ -118,247 +67,95 @@ export default function ChatApp() {
                 meta: meta || {},
               })),
           }),
-        }).then(() => loadThreads());
+        });
       }, 400);
     },
-    [token, loadThreads],
+    [token],
   );
 
-  const stop = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setWaiting(false);
-    setMessages((prev) =>
-      prev.map((message) =>
-        message.streaming ? { ...message, streaming: false } : message,
-      ),
-    );
-  }, []);
+  const stopRef = useRef<() => void>(() => undefined);
 
-  const ensureThread = useCallback(async (): Promise<string | null> => {
-    if (activeThreadId) return activeThreadId;
-      if (!token) return null;
-    const response = await apiFetch("/threads", token, {
-      method: "POST",
-      body: JSON.stringify({ title: "New chat" }),
+  const {
+    threads,
+    threadsLoading,
+    activeThreadId,
+    messages,
+    setMessages,
+    mobileOpen,
+    setMobileOpen,
+    loadThreads,
+    ensureThread,
+    startNewChat: startNewThread,
+    loadThread,
+    renameThread,
+    deleteThread,
+  } = useThreads({
+    token,
+    onStop: () => stopRef.current(),
+  });
+
+  const { waiting, stop, streamAssistant } = useChatStream({
+    routing,
+    setMessages,
+    persistMessages: (threadId, next) => {
+      persistMessages(threadId, next);
+      void loadThreads();
+    },
+    refreshMeta,
+  });
+
+  stopRef.current = stop;
+
+  const {
+    attachments,
+    uploading,
+    clearAttachments,
+    removeAttachment,
+    attachFile,
+  } = useAttachments({
+    token,
+    ensureThread,
+    onToast: showToast,
+  });
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({
+      top: scrollRef.current.scrollHeight,
+      behavior: "smooth",
     });
-    if (!response.ok) return null;
-    const body = await response.json();
-    const thread = body.data as ThreadSummary;
-    setActiveThreadId(thread.id);
-    setThreads((prev) => [thread, ...prev.filter((item) => item.id !== thread.id)]);
-    return thread.id;
-  }, [activeThreadId, token]);
+  }, [messages]);
 
-  const startNewChat = useCallback(async () => {
-    stop();
-    setMessages([]);
-    setDraft("");
-    setAttachments([]);
-    if (!token) {
-      setActiveThreadId(null);
+  useEffect(() => {
+    if (!waiting) {
+      waitStartedAt.current = null;
+      setSlowLocalHint(false);
       return;
     }
-    const response = await apiFetch("/threads", token, {
-      method: "POST",
-      body: JSON.stringify({ title: "New chat" }),
-    });
-    if (!response.ok) return;
-    const body = await response.json();
-    const thread = body.data as ThreadSummary;
-    setActiveThreadId(thread.id);
-    setThreads((prev) => [thread, ...prev]);
-  }, [stop, token]);
-
-  const loadThread = useCallback(
-    async (threadId: string) => {
-      stop();
-      if (!token) return;
-      const response = await apiFetch(`/threads/${threadId}`, token);
-      if (!response.ok) return;
-      const body = await response.json();
-      const rows = body.data.messages as Array<{
-        id: string;
-        role: "user" | "assistant";
-        content: string;
-        meta?: ChatMessage["meta"];
-      }>;
-      setActiveThreadId(threadId);
-      setMessages(
-        rows.map((row) => ({
-          id: row.id,
-          role: row.role,
-          content: row.content,
-          meta: row.meta,
-        })),
-      );
-      setMobileOpen(false);
-    },
-    [stop, token],
-  );
-
-  const streamAssistant = useCallback(
-    async (history: ChatMessage[], assistantId: string, threadId: string) => {
-      const controller = new AbortController();
-      abortRef.current = controller;
-      setWaiting(true);
-      try {
-        const response = await fetch(`${getApiBase()}/route/stream`, {
-          method: "POST",
-          credentials: "include",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "text/event-stream",
-          },
-          body: JSON.stringify({
-            route: routing.route,
-            profile: routing.profile,
-            temperature: routing.temperature,
-            max_completion_tokens: routing.max_completion_tokens,
-            messages: history
-              .filter((item) => item.content.trim().length > 0)
-              .map(({ role, content }) => ({ role, content })),
-          }),
-          signal: controller.signal,
-        });
-        if (response.status === 401) {
-          throw new Error("Sign in again to continue.");
-        }
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-        let metaRoute = "";
-        let metaModel = "";
-
-        for await (const event of readSse(response)) {
-          if (event.type === "status") {
-            setMessages((prev) =>
-              prev.map((message) =>
-                message.id === assistantId
-                  ? {
-                      ...message,
-                      phase: event.phase,
-                      meta: {
-                        ...message.meta,
-                        route: event.route || message.meta?.route || metaRoute,
-                        model: event.model || message.meta?.model || metaModel,
-                        profile: routing.profile,
-                      },
-                    }
-                  : message,
-              ),
-            );
-          } else if (event.type === "meta") {
-            metaRoute = event.route;
-            metaModel = event.model;
-            setMessages((prev) =>
-              prev.map((message) =>
-                message.id === assistantId
-                  ? {
-                      ...message,
-                      meta: {
-                        ...message.meta,
-                        route: event.route,
-                        model: event.model,
-                        profile: event.profile || routing.profile,
-                      },
-                    }
-                  : message,
-              ),
-            );
-          } else if (event.type === "thinking") {
-            setMessages((prev) =>
-              prev.map((message) =>
-                message.id === assistantId
-                  ? {
-                      ...message,
-                      phase: "thinking",
-                      thinking: `${message.thinking || ""}${event.text}`,
-                    }
-                  : message,
-              ),
-            );
-          } else if (event.type === "token") {
-            setMessages((prev) =>
-              prev.map((message) =>
-                message.id === assistantId
-                  ? {
-                      ...message,
-                      phase: "generating",
-                      content: `${message.content}${event.text}`,
-                    }
-                  : message,
-              ),
-            );
-          } else if (event.type === "done") {
-            setMessages((prev) => {
-              const next = prev.map((message) =>
-                message.id === assistantId
-                  ? {
-                      ...message,
-                      content: event.response,
-                      thinking:
-                        event.thinking !== undefined
-                          ? event.thinking
-                          : message.thinking,
-                      streaming: false,
-                      phase: undefined,
-                      meta: {
-                        route: event.route || metaRoute,
-                        model: event.model || metaModel,
-                        prompt_tokens: event.prompt_tokens,
-                        completion_tokens: event.completion_tokens,
-                        total_tokens:
-                          event.total_tokens ??
-                          event.prompt_tokens + event.completion_tokens,
-                        latency_ms: event.latency_ms,
-                        profile: routing.profile,
-                        fallback: event.fallback,
-                        failed_side: event.failed_side,
-                      },
-                    }
-                  : message,
-              );
-              persistMessages(threadId, next);
-              return next;
-            });
-          } else if (event.type === "error") {
-            setMessages((prev) =>
-              prev.map((message) =>
-                message.id === assistantId
-                  ? { ...message, streaming: false, phase: undefined, error: event.message }
-                  : message,
-              ),
-            );
-          }
-        }
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        const message = err instanceof Error ? err.message : String(err);
-        setMessages((prev) =>
-          prev.map((item) =>
-            item.id === assistantId
-              ? { ...item, streaming: false, error: message }
-              : item,
-          ),
-        );
-      } finally {
-        abortRef.current = null;
-        setWaiting(false);
-        setMessages((prev) =>
-          prev.map((message) =>
-            message.id === assistantId
-              ? { ...message, streaming: false }
-              : message,
-          ),
-        );
-        void refreshMeta();
+    waitStartedAt.current = Date.now();
+    const id = window.setInterval(() => {
+      const started = waitStartedAt.current;
+      if (!started) return;
+      const streamingMsg = messages.find((m) => m.streaming && !m.content);
+      const routeHint = streamingMsg?.meta?.route || routing.route;
+      const onLocal =
+        routeHint === "ollama" ||
+        routeHint === "unsloth" ||
+        (routeHint === "auto" && !streamingMsg?.meta?.route);
+      if (streamingMsg && onLocal && Date.now() - started > 12_000) {
+        setSlowLocalHint(true);
       }
-    },
-    [token, routing, persistMessages, refreshMeta],
-  );
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [waiting, messages, routing.route]);
+
+  const startNewChat = useCallback(async () => {
+    setDraft("");
+    clearAttachments();
+    await startNewThread();
+  }, [clearAttachments, startNewThread]);
 
   const sendText = useCallback(
-    async (text: string) => {
+    async (text: string, routeOverride?: "cloud") => {
       const clean = text.trim();
       if (waiting || uploading) return;
       if (!clean && attachments.length === 0) return;
@@ -402,30 +199,37 @@ export default function ChatApp() {
           role: "assistant",
           content: "",
           thinking: "",
-          phase: "thinking",
+          phase: "routing",
           streaming: true,
           startedAt: Date.now(),
         },
       ]);
       setDraft("");
-      setAttachments([]);
+      clearAttachments();
       persistMessages(threadId, historyForModel);
-      await streamAssistant(historyForModel, assistantId, threadId);
+      await streamAssistant(
+        historyForModel,
+        assistantId,
+        threadId,
+        routeOverride,
+      );
     },
     [
       waiting,
       token,
       ensureThread,
       messages,
+      setMessages,
       persistMessages,
       streamAssistant,
       attachments,
       uploading,
+      clearAttachments,
     ],
   );
 
   const regenerate = useCallback(
-    async (assistantId: string) => {
+    async (assistantId: string, routeOverride?: "cloud") => {
       if (waiting || !token || !activeThreadId) return;
       const index = messages.findIndex((item) => item.id === assistantId);
       if (index < 1) return;
@@ -441,14 +245,27 @@ export default function ChatApp() {
           role: "assistant",
           content: "",
           thinking: "",
-          phase: "thinking",
+          phase: "routing",
           streaming: true,
           startedAt: Date.now(),
         },
       ]);
-      await streamAssistant(trimmed, newAssistantId, activeThreadId);
+      await streamAssistant(
+        trimmed,
+        newAssistantId,
+        activeThreadId,
+        routeOverride,
+      );
     },
-    [waiting, token, activeThreadId, messages, streamAssistant],
+    [waiting, token, activeThreadId, messages, setMessages, streamAssistant],
+  );
+
+  const forceCloud = useCallback(
+    (assistantId: string) => {
+      stop();
+      void regenerate(assistantId, "cloud");
+    },
+    [stop, regenerate],
   );
 
   useEffect(() => {
@@ -473,125 +290,77 @@ export default function ChatApp() {
     threads.find((thread) => thread.id === activeThreadId)?.title ||
     (messages.length === 0 ? "New chat" : "Chat");
 
-  const gridClass = paramsPanelOpen
-    ? "grid-cols-1 md:grid-cols-[256px_1fr] xl:grid-cols-[256px_1fr_300px]"
-    : "grid-cols-1 md:grid-cols-[256px_1fr]";
+  const localDown = status && !status.ollama.up;
+  const cloudUp = Boolean(status?.cloud.up);
+  const streamingLocal = messages.some(
+    (m) =>
+      m.streaming &&
+      (m.meta?.route === "ollama" ||
+        (!m.meta?.route && routing.route !== "cloud")),
+  );
 
-  async function updateRoutingField<K extends keyof typeof routing>(
-    key: K,
-    value: (typeof routing)[K],
-  ) {
-    const result = await saveRouting({ ...routing, [key]: value });
-    if (!result.ok) showToast(result.message);
-  }
+  const threadProps = {
+    threads,
+    activeId: activeThreadId,
+    loading: threadsLoading,
+    onNew: () => void startNewChat(),
+    onSelect: (id: string) => void loadThread(id),
+    onRename: (id: string) => {
+      const thread = threads.find((item) => item.id === id);
+      setRenameId(id);
+      setRenameTitle(thread?.title || "");
+    },
+    onDelete: (id: string) => setDeleteId(id),
+  };
 
   return (
     <>
-      <section
-        className={`flex-1 min-h-0 bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant rounded-xl shadow-sm grid ${gridClass} overflow-hidden relative`}
-      >
-        <div className="md:hidden border-b border-light-outline-variant p-2">
-          <button
-            type="button"
-            className="inline-flex items-center gap-2 px-3 py-2 rounded-full text-sm"
-            onClick={() => setMobileOpen((v) => !v)}
-          >
-            <span className="material-symbols-outlined">menu</span>
-            Threads
-          </button>
-          {mobileOpen ? (
-            <ThreadSidebar
-              threads={threads}
-              activeId={activeThreadId}
-              loading={threadsLoading}
-              onNew={() => void startNewChat()}
-              onSelect={(id) => void loadThread(id)}
-              onRename={(id) => {
-                const thread = threads.find((item) => item.id === id);
-                setRenameId(id);
-                setRenameTitle(thread?.title || "");
-              }}
-              onDelete={(id) => setDeleteId(id)}
-            />
-          ) : null}
-        </div>
-        <div className="hidden md:block min-h-0 overflow-hidden">
-          <ThreadSidebar
-            threads={threads}
-            activeId={activeThreadId}
-            loading={threadsLoading}
-            onNew={() => void startNewChat()}
-            onSelect={(id) => void loadThread(id)}
-            onRename={(id) => {
-              const thread = threads.find((item) => item.id === id);
-              setRenameId(id);
-              setRenameTitle(thread?.title || "");
-            }}
-            onDelete={(id) => setDeleteId(id)}
-          />
+      <section className="flex-1 min-h-0 flex overflow-hidden relative">
+        <div className="hidden md:flex w-[17.5rem] shrink-0 min-h-0">
+          <div className="w-full min-h-0 overflow-hidden">
+            <ThreadSidebar {...threadProps} />
+          </div>
         </div>
 
-        <div className="flex flex-col justify-between bg-light-surface dark:bg-dark-surface min-w-0 min-h-0">
-          <div className="px-6 py-3 border-b border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <h1 className="font-title text-headline-sm text-light-on-surface dark:text-dark-on-surface truncate">
-                {activeTitle}
-              </h1>
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 relative">
+          <header className="px-4 sm:px-6 py-3 flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                className="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-xl bg-light-surface/80 dark:bg-dark-surface/80 border border-light-outline-variant/70 dark:border-dark-outline-variant/70"
+                aria-label="Open threads"
+                onClick={() => setMobileOpen(true)}
+              >
+                <span className="material-symbols-outlined text-lg">menu</span>
+              </button>
+              <div className="min-w-0">
+                <p className="font-label text-label-sm uppercase tracking-wide text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Workspace
+                </p>
+                <h1 className="font-headline text-headline-sm text-light-on-surface dark:text-dark-on-surface truncate">
+                  {activeTitle}
+                </h1>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setParamsPanelOpen(!paramsPanelOpen)}
-                className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-light-primary-soft dark:bg-dark-primary-soft text-light-on-primary-soft dark:text-dark-on-primary-soft font-label text-label-md shrink-0 hover:opacity-90"
-                title="Adjust mode and temperature"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-light-surface/80 dark:bg-dark-surface/80 border border-light-outline-variant/70 dark:border-dark-outline-variant/70 text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors"
+                title="Routing & parameters"
               >
                 <span className="material-symbols-outlined text-sm" aria-hidden>
-                  tune
+                  alt_route
                 </span>
-                {routeLabel(routing.route)} · {profileLabel(routing.profile)}
-                <span className="font-code text-code-sm opacity-80">
-                  · t{routing.temperature.toFixed(1)}
+                <span className="hidden sm:inline">
+                  {routeLabel(routing.route)} · {profileLabel(routing.profile)}
                 </span>
               </button>
-            </div>
-            <div className="flex items-center gap-2">
-              <label className="inline-flex items-center">
-                <span className="sr-only">Chat mode</span>
-                <select
-                  value={routing.profile}
-                  className="min-w-[120px] px-3 py-1 pr-8 rounded-full bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md focus:outline-none focus:border-light-primary cursor-pointer"
-                  onChange={(event) =>
-                    void updateRoutingField(
-                      "profile",
-                      event.target.value as ProfileChoice,
-                    )
-                  }
-                >
-                  <option value="chat">Chat</option>
-                  <option value="code">Code</option>
-                  <option value="concise">Concise</option>
-                </select>
-              </label>
-              <label className="inline-flex items-center">
-                <span className="sr-only">Model routing</span>
-                <select
-                  value={routing.route}
-                  className="min-w-[120px] px-3 py-1 pr-8 rounded-full bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md focus:outline-none focus:border-light-primary cursor-pointer"
-                  onChange={(event) =>
-                    void updateRoutingField(
-                      "route",
-                      event.target.value as RouteChoice,
-                    )
-                  }
-                >
-                  <option value="auto">Auto (local+cloud)</option>
-                  <option value="ollama">Local</option>
-                  <option value="cloud">Cloud</option>
-                </select>
-              </label>
               <button
                 type="button"
                 title="Copy thread as Markdown"
                 aria-label="Copy thread as Markdown"
-                className="inline-flex items-center justify-center w-8 h-8 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-xl text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface/80 dark:hover:bg-dark-surface/80"
                 onClick={async () => {
                   const md = messages
                     .map(
@@ -612,35 +381,67 @@ export default function ChatApp() {
                 </span>
               </button>
             </div>
-          </div>
+          </header>
+
+          {localDown ? (
+            <div
+              className="mx-4 sm:mx-6 mb-2 rounded-2xl border border-warning-container bg-warning-container/50 px-4 py-2.5 font-body text-body-sm sb-rise"
+              role="status"
+            >
+              Local Ollama looks down. Start Ollama on the host, then refresh
+              status from Account. Cloud still works if configured.
+            </div>
+          ) : null}
+
+          {slowLocalHint && streamingLocal && cloudUp ? (
+            <div
+              className="mx-4 sm:mx-6 mb-2 rounded-2xl border border-light-outline-variant/70 dark:border-dark-outline-variant/70 bg-light-surface/80 dark:bg-dark-surface/70 px-4 py-2.5 font-body text-body-sm flex flex-wrap items-center justify-between gap-2 sb-rise"
+              role="status"
+            >
+              <span>Local reply is taking a while.</span>
+              <button
+                type="button"
+                className="px-3 py-1 rounded-xl bg-brand-navy text-on-brand-navy font-label text-label-md"
+                onClick={() => {
+                  const streaming = messages.find((m) => m.streaming);
+                  if (streaming) forceCloud(streaming.id);
+                }}
+              >
+                Force cloud
+              </button>
+            </div>
+          ) : null}
 
           <div
             ref={scrollRef}
-            className="flex-1 min-h-0 overflow-y-auto px-6 py-6 flex flex-col gap-6"
+            className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-4 flex flex-col gap-6"
             role="log"
             aria-live="off"
             aria-relevant="additions"
           >
             {messages.length === 0 ? (
-              <div className="flex-1 flex flex-col items-center justify-center text-center max-w-lg mx-auto py-8 gap-4">
-                <div className="flex flex-col gap-2">
-                  <h2 className="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface tracking-tight">
+              <div className="flex-1 flex flex-col items-center justify-center text-center max-w-xl mx-auto py-10 gap-6 sb-fade-in">
+                <div className="flex flex-col items-center gap-3">
+                  <span className="inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-navy text-on-brand-navy font-headline text-xl shadow-lg">
+                    S
+                  </span>
+                  <h2 className="font-headline text-display-md text-light-on-surface dark:text-dark-on-surface tracking-tight">
                     Switchboard
                   </h2>
-                  <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-balance-pretty">
-                    Team chat on this host. Route prompts automatically across
-                    local GPU nodes and cloud models.
+                  <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-balance-pretty max-w-md">
+                    Route prompts across local GPU and cloud from this host —
+                    start a thread or pick a starter.
                   </p>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full pt-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full">
                   {STARTERS.map((chip) => (
                     <button
                       key={chip.title}
                       type="button"
-                      className="text-left p-3 rounded-md border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low hover:border-light-primary dark:hover:border-dark-primary transition-colors"
+                      className="text-left p-4 rounded-2xl bg-light-surface/75 dark:bg-dark-surface/60 border border-light-outline-variant/60 dark:border-dark-outline-variant/60 hover:border-light-primary/50 dark:hover:border-dark-primary/50 hover:shadow-md transition-all duration-200"
                       onClick={() => void sendText(chip.prompt)}
                     >
-                      <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface block">
+                      <span className="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface block">
                         {chip.title}
                       </span>
                       <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
@@ -651,26 +452,36 @@ export default function ChatApp() {
                 </div>
               </div>
             ) : (
-              <div className="flex flex-col gap-6 max-w-3xl w-full mx-auto">
+              <div className="flex flex-col gap-7 max-w-3xl w-full mx-auto pb-4">
                 {messages.map((message, index) => (
-                  <ResponseCard
-                    key={message.id}
-                    message={message}
-                    showRegenerate={
-                      message.role === "assistant" &&
-                      index === messages.length - 1 &&
-                      !waiting
-                    }
-                    onCopy={async (content) => {
-                      try {
-                        await navigator.clipboard.writeText(content);
-                        showToast("Response copied");
-                      } catch {
-                        // ignore
+                  <div key={message.id} className="sb-rise">
+                    <ResponseCard
+                      message={message}
+                      showRegenerate={
+                        message.role === "assistant" &&
+                        index === messages.length - 1 &&
+                        !waiting
                       }
-                    }}
-                    onRegenerate={() => void regenerate(message.id)}
-                  />
+                      cloudAvailable={cloudUp}
+                      onCopy={async (content) => {
+                        try {
+                          await navigator.clipboard.writeText(content);
+                          showToast("Response copied");
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      onRegenerate={() => void regenerate(message.id)}
+                      onForceCloud={
+                        message.streaming ||
+                        Boolean(message.error) ||
+                        message.meta?.route === "ollama" ||
+                        message.meta?.route === "unsloth"
+                          ? () => forceCloud(message.id)
+                          : undefined
+                      }
+                    />
+                  </div>
                 ))}
               </div>
             )}
@@ -690,79 +501,16 @@ export default function ChatApp() {
             onSubmit={() => void sendText(draft)}
             onStop={stop}
             onToggleParams={() => setParamsPanelOpen(!paramsPanelOpen)}
-            onRemoveAttachment={(id) =>
-              setAttachments((prev) => prev.filter((file) => file.id !== id))
-            }
-            onAttach={async (file) => {
-              if (!isAllowedAttachmentName(file.name)) {
-                showToast(
-                  "Use a text or source file (.py, .ts, .md, .json, …).",
-                );
-                return;
-              }
-              if (file.size > ATTACH_MAX_BYTES) {
-                showToast("Files must be 512 KB or smaller.");
-                return;
-              }
-              if (
-                attachments.some(
-                  (item) =>
-                    item.filename === file.name && item.bytes === file.size,
-                )
-              ) {
-                showToast(`${file.name} is already attached.`);
-                return;
-              }
-              const threadId = await ensureThread();
-              if (!threadId) return;
-              setUploading(true);
-              try {
-                const body = new FormData();
-                body.append("file", file);
-                const response = await apiFetch(
-                  `/threads/${threadId}/attachments`,
-                  token,
-                  { method: "POST", body },
-                );
-                const payload = await response.json().catch(() => ({}));
-                if (!response.ok) {
-                  const detail = payload.detail;
-                  showToast(
-                    typeof detail === "string"
-                      ? detail
-                      : Array.isArray(detail)
-                        ? detail
-                            .map((item: { msg?: string }) => item.msg)
-                            .filter(Boolean)
-                            .join(" ") || "Could not attach that file"
-                        : "Could not attach that file",
-                  );
-                  return;
-                }
-                const saved = payload.data as PendingFile;
-                setAttachments((prev) => [
-                  ...prev,
-                  {
-                    id: saved.id,
-                    filename: saved.filename,
-                    excerpt: saved.excerpt,
-                    bytes: file.size,
-                  },
-                ]);
-                showToast(
-                  `Attached ${saved.filename} (${saved.excerpt.length.toLocaleString()} chars context)`,
-                );
-              } finally {
-                setUploading(false);
-              }
-            }}
+            onRemoveAttachment={removeAttachment}
+            onAttach={(file) => void attachFile(file)}
           />
         </div>
 
         {paramsPanelOpen ? (
           <>
-            <div className="hidden xl:contents">
+            <div className="hidden xl:flex w-[19rem] shrink-0 min-h-0 sb-panel-in">
               <ModelParametersPanel
+                className="w-full h-full bg-light-surface/80 dark:bg-dark-surface/70 backdrop-blur-md"
                 onClose={() => setParamsPanelOpen(false)}
               />
             </div>
@@ -779,7 +527,7 @@ export default function ChatApp() {
                 role="dialog"
                 aria-modal="true"
                 aria-label="Model settings and parameters"
-                className="w-full max-w-sm h-full shadow-xl outline-none"
+                className="w-full max-w-sm h-full shadow-xl outline-none sb-panel-in"
               >
                 <ModelParametersPanel
                   className="h-full border-0"
@@ -788,6 +536,20 @@ export default function ChatApp() {
               </div>
             </div>
           </>
+        ) : null}
+
+        {mobileOpen ? (
+          <div
+            className="md:hidden absolute inset-0 z-40 flex bg-slate-900/40"
+            role="presentation"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setMobileOpen(false);
+            }}
+          >
+            <div className="w-[min(100%,18rem)] h-full shadow-xl sb-panel-in bg-light-background dark:bg-dark-background">
+              <ThreadSidebar {...threadProps} />
+            </div>
+          </div>
         ) : null}
       </section>
 
@@ -835,16 +597,10 @@ export default function ChatApp() {
                 type="button"
                 className="px-5 py-2 rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-label text-label-lg"
                 onClick={() => {
-                  if (!renameId || !token) return;
-                  void apiFetch(`/threads/${renameId}`, token, {
-                    method: "PATCH",
-                    body: JSON.stringify({
-                      title: renameTitle.trim() || "New chat",
-                    }),
-                  }).then(() => {
-                    setRenameId(null);
-                    void loadThreads();
-                  });
+                  if (!renameId) return;
+                  void renameThread(renameId, renameTitle).then(() =>
+                    setRenameId(null),
+                  );
                 }}
               >
                 Save
@@ -890,17 +646,8 @@ export default function ChatApp() {
                 type="button"
                 className="px-5 py-2 rounded-full bg-light-error text-light-on-error font-label text-label-lg hover:opacity-90"
                 onClick={() => {
-                  if (!deleteId || !token) return;
-                  void apiFetch(`/threads/${deleteId}`, token, {
-                    method: "DELETE",
-                  }).then(() => {
-                    if (activeThreadId === deleteId) {
-                      setActiveThreadId(null);
-                      setMessages([]);
-                    }
-                    setDeleteId(null);
-                    void loadThreads();
-                  });
+                  if (!deleteId) return;
+                  void deleteThread(deleteId).then(() => setDeleteId(null));
                 }}
               >
                 Delete

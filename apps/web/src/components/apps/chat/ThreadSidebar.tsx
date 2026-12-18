@@ -20,11 +20,11 @@ function relativeTime(iso: string): string {
   const delta = Date.now() - then;
   const mins = Math.floor(delta / 60000);
   if (mins < 1) return "Just now";
-  if (mins < 60) return `${mins}m ago`;
+  if (mins < 60) return `${mins}m`;
   const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return `${hours}h`;
   const days = Math.floor(hours / 24);
-  return days === 1 ? "Yesterday" : `${days}d ago`;
+  return days === 1 ? "1d" : `${days}d`;
 }
 
 function routeDotClass(route?: string): string {
@@ -50,14 +50,14 @@ export default function ThreadSidebar({
   }, [threads, query]);
 
   return (
-    <aside className="bg-light-surface-container-low dark:bg-dark-surface-container-low border-b md:border-b-0 md:border-r border-light-outline-variant dark:border-dark-outline-variant p-4 flex flex-col gap-4 h-full min-h-0">
+    <aside className="h-full min-h-0 flex flex-col gap-3 p-3 bg-light-surface/70 dark:bg-dark-surface/50 backdrop-blur-md border-r border-light-outline-variant/70 dark:border-dark-outline-variant/70">
       <button
         type="button"
         onClick={onNew}
-        className="w-full inline-flex items-center justify-center gap-2 px-6 py-2 rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-label text-label-lg hover:bg-light-primary dark:hover:bg-dark-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors"
+        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-brand-navy text-on-brand-navy font-label text-label-md hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-all duration-200"
       >
         <span className="material-symbols-outlined text-lg" aria-hidden>
-          add
+          edit_square
         </span>
         New chat
       </button>
@@ -75,23 +75,23 @@ export default function ThreadSidebar({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter threads..."
-            className="w-full pl-9 pr-3 py-2 rounded-full bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-body text-body-sm text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus:border-light-primary dark:focus:border-dark-primary focus-visible:ring-2 focus-visible:ring-light-primary"
+            placeholder="Search"
+            className="w-full pl-9 pr-3 py-2 rounded-xl bg-light-surface-container-low/80 dark:bg-dark-surface-container-low/80 border border-transparent focus:border-light-outline-variant dark:focus:border-dark-outline-variant font-body text-body-sm text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:outline-none focus-visible:ring-2 focus-visible:ring-light-primary"
           />
         </div>
       </label>
 
-      <div className="flex items-center justify-between px-2 pt-1">
-        <span className="font-label text-label-sm uppercase text-light-on-surface-variant dark:text-dark-on-surface-variant">
-          Recent threads
+      <div className="flex items-center justify-between px-1">
+        <span className="font-label text-label-sm uppercase tracking-wide text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          Threads
         </span>
-        <span className="font-code text-code-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+        <span className="font-code text-code-sm text-light-on-surface-variant tabular-nums">
           {filtered.length}
         </span>
       </div>
 
       <ul
-        className="flex flex-col gap-1 flex-1 overflow-y-auto"
+        className="flex flex-col gap-0.5 flex-1 overflow-y-auto pr-0.5"
         aria-label="Conversation history"
       >
         {loading ? (
@@ -106,18 +106,18 @@ export default function ThreadSidebar({
           filtered.map((thread) => {
             const active = thread.id === activeId;
             return (
-              <li key={thread.id} className="group relative">
+              <li key={thread.id} className="group relative sb-rise">
                 <button
                   type="button"
                   onClick={() => onSelect(thread.id)}
                   className={cn(
-                    "w-full text-left px-3 py-2 rounded-md flex flex-col gap-1 transition-colors pr-14",
+                    "w-full text-left px-3 py-2.5 rounded-xl flex flex-col gap-0.5 transition-all duration-150 pr-12",
                     active
-                      ? "bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-sm text-light-on-surface dark:text-dark-on-surface"
-                      : "bg-transparent border border-transparent text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container",
+                      ? "bg-light-primary-soft dark:bg-dark-primary-soft text-light-on-primary-soft dark:text-dark-on-primary-soft"
+                      : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container/80 dark:hover:bg-dark-surface-container/80",
                   )}
                 >
-                  <span className="font-body text-body-sm truncate block w-full text-light-on-surface dark:text-dark-on-surface">
+                  <span className="font-label text-label-md truncate block w-full text-light-on-surface dark:text-dark-on-surface">
                     {thread.title}
                   </span>
                   <div className="flex items-center justify-between w-full gap-2">
@@ -129,19 +129,19 @@ export default function ThreadSidebar({
                         )}
                         aria-hidden
                       />
-                      <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                      <span className="font-label text-label-sm opacity-80 truncate">
                         {thread.route || "auto"}
                       </span>
                     </span>
-                    <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
+                    <span className="font-label text-label-sm opacity-70 shrink-0">
                       {relativeTime(thread.updated_at)}
                     </span>
                   </div>
                 </button>
-                <div className="absolute right-1.5 top-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex gap-0.5">
+                <div className="absolute right-1 top-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex gap-0.5">
                   <button
                     type="button"
-                    className="w-6 h-6 inline-flex items-center justify-center rounded-full text-light-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                    className="w-7 h-7 inline-flex items-center justify-center rounded-lg text-light-on-surface-variant hover:bg-light-surface dark:hover:bg-dark-surface"
                     aria-label={`Rename ${thread.title}`}
                     onClick={() => onRename(thread.id)}
                   >
@@ -151,7 +151,7 @@ export default function ThreadSidebar({
                   </button>
                   <button
                     type="button"
-                    className="w-6 h-6 inline-flex items-center justify-center rounded-full text-light-on-surface-variant hover:text-light-error dark:hover:text-dark-error hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                    className="w-7 h-7 inline-flex items-center justify-center rounded-lg text-light-on-surface-variant hover:text-light-error dark:hover:text-dark-error hover:bg-light-surface dark:hover:bg-dark-surface"
                     aria-label={`Delete ${thread.title}`}
                     onClick={() => onDelete(thread.id)}
                   >

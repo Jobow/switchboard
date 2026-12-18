@@ -7,6 +7,14 @@ export type MessageAttachment = {
   filename: string;
 };
 
+export type RouteExplain = {
+  chosen?: string;
+  score?: number;
+  threshold?: number;
+  reasons?: string[];
+  escalation_skipped?: string | null;
+};
+
 export type MessageMeta = {
   route?: string;
   model?: string;
@@ -18,9 +26,11 @@ export type MessageMeta = {
   fallback?: boolean;
   failed_side?: string | null;
   attachments?: MessageAttachment[];
+  explain?: RouteExplain;
+  tokens_estimated?: boolean;
 };
 
-export type StreamPhase = "thinking" | "generating";
+export type StreamPhase = "routing" | "thinking" | "generating" | "writing";
 
 export type ChatMessage = {
   id: string;
@@ -28,6 +38,8 @@ export type ChatMessage = {
   content: string;
   thinking?: string;
   phase?: StreamPhase;
+  /** Server heartbeat while waiting on local first token (ms). */
+  waitMs?: number;
   meta?: MessageMeta;
   error?: string;
   streaming?: boolean;

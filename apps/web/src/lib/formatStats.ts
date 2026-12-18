@@ -21,6 +21,7 @@ export function formatTokenUsage(meta: {
   prompt_tokens?: number;
   completion_tokens?: number;
   total_tokens?: number;
+  tokens_estimated?: boolean;
 }): string | null {
   const prompt =
     typeof meta.prompt_tokens === "number" ? meta.prompt_tokens : null;

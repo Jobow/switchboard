@@ -41,8 +41,22 @@ class RouteResult:
     escalation_skipped: str | None
     fallback: bool = False
     failed_side: str | None = None
+    score: int | None = None
+    threshold: int | None = None
+    reasons: tuple[str, ...] = ()
 
-    def as_dict(self) -> dict[str, str | int | float | bool | None]:
+    def explain_dict(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "chosen": self.route,
+            "score": self.score,
+            "threshold": self.threshold,
+            "reasons": list(self.reasons),
+        }
+        if self.escalation_skipped:
+            payload["escalation_skipped"] = self.escalation_skipped
+        return payload
+
+    def as_dict(self) -> dict[str, str | int | float | bool | None | list[str]]:
         return {
             "response": self.response,
             "route": self.route,
@@ -54,4 +68,8 @@ class RouteResult:
             "escalation_skipped": self.escalation_skipped,
             "fallback": self.fallback,
             "failed_side": self.failed_side,
+            "score": self.score,
+            "threshold": self.threshold,
+            "reasons": list(self.reasons),
+            "explain": self.explain_dict(),  # type: ignore[dict-item]
         }

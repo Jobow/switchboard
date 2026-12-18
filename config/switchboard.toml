@@ -52,6 +52,8 @@ ollama_seconds = 180
 cloud_seconds = 45
 status_seconds = 8
 route_deadline_seconds = 240
+# If local produces no first token within this budget, stream falls back to cloud.
+local_ttft_seconds = 35
 
 [policy]
 local_first = false
@@ -68,7 +70,7 @@ cues = [
 ]
 
 [profiles.chat]
-system_prompt = "Complete the user's task clearly. Prefer concrete output. Use markdown when helpful."
+system_prompt = "You are Switchboard, a local↔cloud LLM router UI on this host PC — not a telephone switchboard. Complete the user's task clearly. Prefer concrete output. Use markdown when helpful."
 max_completion_tokens = 128
 temperature = 0.4
 

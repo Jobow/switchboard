@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import queue
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -13,8 +15,13 @@ from switchboard.clients import ollama, openai_compat
 from switchboard.config import ALLOWED_PROFILES, SwitchboardConfig, ProfileConfig, load_config
 from switchboard.gate import RouteGate
 from switchboard.log import append_failure, append_run
-from switchboard.messages import last_user_text, normalize_messages
-from switchboard.policy import choose_route
+from switchboard.messages import (
+    LOCAL_ATTACHMENT_EXCERPT_CHARS,
+    last_user_text,
+    normalize_messages,
+    truncate_attachment_excerpts,
+)
+from switchboard.policy import RouteDecision, decide_route
 from switchboard.redact import redact_secrets
 from switchboard.result import BackendResult, RouteResult, StreamDelta
 from switchboard.system_prompt import SYSTEM_PROMPT
@@ -25,6 +32,7 @@ START_COMMANDS = {
 }
 
 DEADLINE_FLOOR_S = 2.0
+TTFT_HEARTBEAT_S = 2.0
 
 
 class RouterError(RuntimeError):
@@ -33,6 +41,10 @@ class RouterError(RuntimeError):
 
 class DeadlineExceeded(RouterError):
     """Raised when the route wall-clock deadline is hit."""
+
+
+class LocalTtftTimeout(RouterError):
+    """Local backend produced no first token within the TTFT budget."""
 
 
 def _repo_root() -> Path:
@@ -55,6 +67,86 @@ def _other_side(target: str, local_backend: str) -> str | None:
     if target == "cloud":
         return local_backend
     return None
+
+
+def _messages_for_target(
+    messages: list[dict[str, str]],
+    target: str,
+    config: SwitchboardConfig,
+) -> list[dict[str, str]]:
+    """Local targets get truncated attachment excerpts; cloud keeps full context."""
+    if target == "cloud":
+        return messages
+    return truncate_attachment_excerpts(
+        messages,
+        max_excerpt_chars=LOCAL_ATTACHMENT_EXCERPT_CHARS,
+    )
+
+
+def _close_stream(stream: Iterator[StreamDelta] | None) -> None:
+    if stream is None:
+        return
+    close = getattr(stream, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+
+def _wait_first_delta(
+    stream_iter: Iterator[StreamDelta],
+    *,
+    timeout_s: float,
+    soft_timeout_s: float | None = None,
+    heartbeat_s: float = TTFT_HEARTBEAT_S,
+    should_cancel: Callable[[], bool] | None = None,
+) -> Iterator[tuple[str, Any]]:
+    """Yield heartbeat/delta/error/ttft while waiting for the first stream chunk.
+
+    soft_timeout_s (when set) ends the wait early so callers can cloud-fallback.
+    timeout_s is the hard wait budget (heartbeats continue until then).
+    """
+    result_q: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
+
+    def worker() -> None:
+        try:
+            result_q.put(("delta", next(stream_iter)))
+        except Exception as exc:  # noqa: BLE001 — surface to caller as stream failure
+            result_q.put(("error", exc))
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    started_at = time.perf_counter()
+    hard_budget = max(0.05, float(timeout_s))
+    soft_budget = (
+        max(0.05, float(soft_timeout_s)) if soft_timeout_s is not None else None
+    )
+    hard_deadline = started_at + hard_budget
+    while True:
+        if should_cancel is not None and should_cancel():
+            yield ("error", RouterError("client disconnected"))
+            return
+        now = time.perf_counter()
+        elapsed = now - started_at
+        if soft_budget is not None and elapsed >= soft_budget:
+            yield ("ttft", soft_budget)
+            return
+        remaining = hard_deadline - now
+        if remaining <= 0:
+            yield ("timeout", hard_budget)
+            return
+        wait_for = min(heartbeat_s, remaining)
+        if soft_budget is not None:
+            wait_for = min(wait_for, max(0.05, soft_budget - elapsed))
+        try:
+            kind, value = result_q.get(timeout=wait_for)
+        except queue.Empty:
+            waited_ms = int((time.perf_counter() - started_at) * 1000)
+            yield ("heartbeat", max(0, waited_ms))
+            continue
+        yield (kind, value)
+        return
 
 
 def _remaining_timeout(
@@ -248,20 +340,31 @@ def _resolve_route(
     settings: SwitchboardConfig,
     *,
     message_count: int = 1,
-) -> tuple[str, str | None]:
-    chosen = choose_route(
+    profile: str | None = None,
+) -> RouteDecision:
+    decision = decide_route(
         prompt_for_policy,
         settings,
         route=route,
         message_count=message_count,
+        profile=profile,
     )
     skipped: str | None = None
+    chosen = decision.chosen
+    reasons = decision.reasons
     if chosen == "cloud" and not settings.cloud_configured:
         chosen = settings.local_backend
         skipped = "cloud_unconfigured"
+        reasons = decision.reasons + ("cloud_down",)
     elif not settings.cloud_configured:
         skipped = "cloud_unconfigured"
-    return chosen, skipped
+    return RouteDecision(
+        chosen=chosen,
+        score=decision.score,
+        threshold=decision.threshold,
+        reasons=reasons,
+        escalation_skipped=skipped,
+    )
 
 
 def route_prompt(
@@ -290,9 +393,15 @@ def route_prompt(
     )
     prompt_text = last_user_text(prepared) or (prompt or "")
     message_count = sum(1 for item in prepared if item.get("role") != "system")
-    chosen, skipped = _resolve_route(
-        prompt_text, route, settings, message_count=message_count
+    decision = _resolve_route(
+        prompt_text,
+        route,
+        settings,
+        message_count=message_count,
+        profile=active_profile.name,
     )
+    chosen = decision.chosen
+    skipped = decision.escalation_skipped
 
     owns_client = http_client is None
     client = http_client if http_client is not None else httpx.Client()
@@ -310,7 +419,7 @@ def route_prompt(
         try:
             backend = _try_call(
                 chosen,
-                messages=prepared,
+                messages=_messages_for_target(prepared, chosen, settings),
                 settings=settings,
                 client=client,
                 deadline_at=deadline_at,
@@ -348,7 +457,7 @@ def route_prompt(
             try:
                 backend = _try_call(
                     other,
-                    messages=prepared,
+                    messages=_messages_for_target(prepared, other, settings),
                     settings=settings,
                     client=client,
                     deadline_at=deadline_at,
@@ -391,6 +500,9 @@ def route_prompt(
         escalation_skipped=skipped,
         fallback=fallback,
         failed_side=failed_side,
+        score=decision.score,
+        threshold=decision.threshold,
+        reasons=decision.reasons,
     )
     append_run(
         result,
@@ -427,9 +539,16 @@ def stream_route_prompt(
     )
     prompt_text = last_user_text(prepared)
     message_count = sum(1 for item in prepared if item.get("role") != "system")
-    chosen, skipped = _resolve_route(
-        prompt_text, route, settings, message_count=message_count
+    decision = _resolve_route(
+        prompt_text,
+        route,
+        settings,
+        message_count=message_count,
+        profile=active_profile.name,
     )
+    chosen = decision.chosen
+    skipped = decision.escalation_skipped
+    explain = decision.explain_dict()
 
     owns_client = http_client is None
     client = http_client if http_client is not None else httpx.Client()
@@ -456,58 +575,143 @@ def stream_route_prompt(
         )
         return _stream_target(
             target,
-            messages=prepared,
+            messages=_messages_for_target(prepared, target, settings),
             config=settings,
             client=client,
             timeout=timeout,
             profile=active_profile,
         )
 
+    def can_fallback_to(other: str | None) -> bool:
+        if other is None:
+            return False
+        return other == settings.local_backend or (
+            other == "cloud" and settings.cloud_configured
+        )
+
+    def fail_open(
+        exc: Exception,
+        *,
+        route_label: str,
+        did_fallback: bool,
+        side: str,
+    ) -> dict[str, Any]:
+        error = (
+            exc
+            if isinstance(exc, RouterError)
+            else _down_error(route_label, exc, settings)
+        )
+        append_failure(
+            runs_dir=log_dir,
+            prompt=prompt_text,
+            route=route_label,
+            error=str(error),
+            fallback=did_fallback,
+            failed_side=side,
+            secrets=(settings.cloud_api_key,),
+        )
+        return {
+            "type": "error",
+            "message": redact_secrets(str(error), settings.cloud_api_key),
+        }
+
     try:
-        # Emit immediately so the UI can show a thinking phase before the
+        # Emit immediately so the UI can show routing/thinking before the
         # first model token (prompt eval / cold start can take seconds).
+        yield {
+            "type": "status",
+            "phase": "routing",
+            "route": chosen,
+            "model": model_name,
+            "profile": active_profile.name,
+            "explain": explain,
+        }
         yield {
             "type": "status",
             "phase": "thinking",
             "route": chosen,
             "model": model_name,
             "profile": active_profile.name,
+            "explain": explain,
         }
         if gate is not None:
             gate.acquire_or_raise(chosen)
             held = chosen
         stream: Iterator[StreamDelta] | None = None
+        stream_iter: Iterator[StreamDelta]
+        first_delta: StreamDelta
+        first_exc: Exception | None = None
         try:
             stream = open_stream(chosen, min_remaining=0.05)
-            # Peek first event without consuming tokens incorrectly —
-            # iterate manually so we can fallback before first token.
             stream_iter = iter(stream)
-            first_delta = next(stream_iter)
-        except Exception as first_exc:
+            if chosen == "cloud":
+                first_delta = next(stream_iter)
+            else:
+                remaining_hard = max(
+                    0.05,
+                    min(
+                        float(settings.ollama_timeout_s),
+                        deadline_at - time.perf_counter(),
+                    ),
+                )
+                soft = (
+                    float(settings.local_ttft_s)
+                    if settings.cloud_configured and float(settings.local_ttft_s) > 0
+                    else None
+                )
+                got_first = False
+                for kind, value in _wait_first_delta(
+                    stream_iter,
+                    timeout_s=remaining_hard,
+                    soft_timeout_s=soft,
+                    should_cancel=should_cancel,
+                ):
+                    if kind == "heartbeat":
+                        yield {
+                            "type": "status",
+                            "phase": "thinking",
+                            "route": chosen,
+                            "model": model_name,
+                            "profile": active_profile.name,
+                            "wait_ms": int(value),
+                            "explain": explain,
+                        }
+                        continue
+                    if kind == "delta":
+                        first_delta = value
+                        got_first = True
+                        break
+                    if kind == "ttft":
+                        first_exc = LocalTtftTimeout(
+                            f"local first token exceeded {settings.local_ttft_s}s"
+                        )
+                        break
+                    if kind == "timeout":
+                        first_exc = LocalTtftTimeout(
+                            f"local first token exceeded {int(remaining_hard)}s"
+                        )
+                        break
+                    # error from worker / cancel
+                    raise value  # type: ignore[misc]
+                if not got_first and first_exc is None:
+                    first_exc = LocalTtftTimeout(
+                        f"local first token exceeded {settings.local_ttft_s}s"
+                    )
+                if first_exc is not None:
+                    raise first_exc
+        except Exception as opened_exc:
+            first_exc = opened_exc
+            _close_stream(stream)
+            stream = None
             other = _other_side(chosen, settings.local_backend)
-            can_fallback = other == settings.local_backend or (
-                other == "cloud" and settings.cloud_configured
-            )
             deadline_hit = isinstance(first_exc, DeadlineExceeded)
-            if deadline_hit or not can_fallback or other is None:
-                error = (
-                    first_exc
-                    if isinstance(first_exc, RouterError)
-                    else _down_error(chosen, first_exc, settings)
+            if deadline_hit or not can_fallback_to(other) or other is None:
+                yield fail_open(
+                    first_exc,
+                    route_label=chosen,
+                    did_fallback=False,
+                    side=chosen,
                 )
-                append_failure(
-                    runs_dir=log_dir,
-                    prompt=prompt_text,
-                    route=chosen,
-                    error=str(error),
-                    fallback=False,
-                    failed_side=chosen,
-                    secrets=(settings.cloud_api_key,),
-                )
-                yield {
-                    "type": "error",
-                    "message": redact_secrets(str(error), settings.cloud_api_key),
-                }
                 return
             if gate is not None and held is not None:
                 gate.release(held)
@@ -516,26 +720,22 @@ def stream_route_prompt(
                 gate.acquire_or_raise(other)
                 held = other
             try:
-                stream_iter = iter(open_stream(other, min_remaining=DEADLINE_FLOOR_S))
+                stream = open_stream(other, min_remaining=DEADLINE_FLOOR_S)
+                stream_iter = iter(stream)
                 first_delta = next(stream_iter)
             except Exception as second_exc:
+                _close_stream(stream)
+                stream = None
                 error = RouterError(
                     f"{chosen} failed, then {other} failed. "
                     f"({_safe_error(first_exc, settings)}; {_safe_error(second_exc, settings)})"
                 )
-                append_failure(
-                    runs_dir=log_dir,
-                    prompt=prompt_text,
-                    route=chosen,
-                    error=str(error),
-                    fallback=True,
-                    failed_side=chosen,
-                    secrets=(settings.cloud_api_key,),
+                yield fail_open(
+                    error,
+                    route_label=chosen,
+                    did_fallback=True,
+                    side=chosen,
                 )
-                yield {
-                    "type": "error",
-                    "message": redact_secrets(str(error), settings.cloud_api_key),
-                }
                 return
             used = other
             failed_side = chosen
@@ -543,6 +743,12 @@ def stream_route_prompt(
             model_name = (
                 settings.ollama_model if used == "ollama" else settings.cloud_model
             )
+            if isinstance(first_exc, LocalTtftTimeout):
+                explain = {
+                    **explain,
+                    "fallback_reason": "ttft_timeout",
+                    "chosen": used,
+                }
 
         yield {
             "type": "meta",
@@ -552,6 +758,10 @@ def stream_route_prompt(
             "fallback": fallback,
             "failed_side": failed_side,
             "escalation_skipped": skipped,
+            "explain": {
+                **explain,
+                "chosen": used,
+            },
         }
 
         thinking_parts: list[str] = []
@@ -577,7 +787,12 @@ def stream_route_prompt(
                     )
                     emitted_generating = True
                 full_text_parts.append(delta.text)
-                events.append({"type": "token", "text": delta.text})
+                token_event: dict[str, Any] = {"type": "token", "text": delta.text}
+                if delta.prompt_tokens:
+                    token_event["prompt_tokens"] = delta.prompt_tokens
+                if delta.completion_tokens:
+                    token_event["completion_tokens"] = delta.completion_tokens
+                events.append(token_event)
             if delta.done:
                 prompt_tokens = delta.prompt_tokens
                 completion_tokens = delta.completion_tokens
@@ -629,6 +844,9 @@ def stream_route_prompt(
             escalation_skipped=skipped,
             fallback=fallback,
             failed_side=failed_side,
+            score=decision.score,
+            threshold=decision.threshold,
+            reasons=decision.reasons,
         )
         append_run(
             result,
@@ -636,6 +854,9 @@ def stream_route_prompt(
             prompt=prompt_text,
             secrets=(settings.cloud_api_key,),
         )
+        done_explain = result.explain_dict()
+        if explain.get("fallback_reason"):
+            done_explain["fallback_reason"] = explain["fallback_reason"]
         yield {
             "type": "done",
             "response": response_text,
@@ -649,6 +870,7 @@ def stream_route_prompt(
             "fallback": fallback,
             "failed_side": failed_side,
             "escalation_skipped": skipped,
+            "explain": done_explain,
         }
     except Exception as exc:
         # Mid-stream failure after tokens started: no fallback.

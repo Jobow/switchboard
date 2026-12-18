@@ -9,6 +9,7 @@ describe("isAllowedAttachmentName", () => {
   it("accepts known text suffixes", () => {
     expect(isAllowedAttachmentName("app.tsx")).toBe(true);
     expect(isAllowedAttachmentName("notes.MD")).toBe(true);
+    expect(isAllowedAttachmentName("spec.pdf")).toBe(true);
   });
 
   it("rejects unknown or missing suffixes", () => {

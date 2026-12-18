@@ -181,8 +181,10 @@ export default function SettingsDialog() {
           </section>
 
           <p className="font-body text-body-sm text-light-on-surface-variant">
-            The cloud API key stays on the server. Switchboard only stores your
-            username and session.
+            This browser uses an HttpOnly session cookie after sign-in.
+            API scripts and curl clients use a bearer token from{" "}
+            <span className="font-code text-code-sm">SWITCHBOARD_API_TOKENS</span>{" "}
+            instead — not your password. The cloud API key stays on the server.
           </p>
         </div>
 

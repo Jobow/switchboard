@@ -4,10 +4,22 @@ const API_BASE =
 export type ProfileChoice = "chat" | "code" | "concise";
 export type RouteChoice = "auto" | "ollama" | "cloud";
 
+export type UserRole = "admin" | "operator" | "user";
+
 export type AccountUser = {
   id: string;
   username: string;
+  role?: UserRole | string;
+  is_active?: boolean;
 };
+
+export function isOpsRole(role: string | undefined): boolean {
+  return role === "admin" || role === "operator";
+}
+
+export function isAdminRole(role: string | undefined): boolean {
+  return role === "admin";
+}
 
 export type RoutingSettings = {
   route: RouteChoice;

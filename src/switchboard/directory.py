@@ -20,6 +20,7 @@ from switchboard.passwords import (
     validate_username,
     verify_password,
 )
+from switchboard.roles import normalize_role
 from switchboard.store import MessageRow, ThreadRow
 
 SESSION_DAYS = 14
@@ -37,9 +38,16 @@ def _iso(moment: datetime) -> str:
 class AccountUser:
     id: str
     username: str
+    role: str = "user"
+    is_active: bool = True
 
-    def as_dict(self) -> dict[str, str]:
-        return {"id": self.id, "username": self.username}
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "username": self.username,
+            "role": self.role,
+            "is_active": self.is_active,
+        }
 
 
 @dataclass(frozen=True)
@@ -82,6 +90,9 @@ class _UserRec:
     username: str
     password_hash: str
     settings: UserSettings
+    role: str = "user"
+    is_active: bool = True
+    created_by: str | None = None
 
 
 @dataclass
@@ -101,10 +112,20 @@ class TeamDirectory:
         self._threads: dict[str, tuple[str, ThreadRow]] = {}
         self._messages: dict[str, list[MessageRow]] = {}
         self._attachments: dict[str, list[AttachmentRow]] = {}
+        self._host_settings: dict[str, Any] = {}
 
-    def register(self, username: str, password: str) -> tuple[AccountUser, str]:
+    def create_user(
+        self,
+        username: str,
+        password: str,
+        *,
+        role: str = "user",
+        created_by: str | None = None,
+        open_session: bool = False,
+    ) -> tuple[AccountUser, str | None]:
         clean = validate_username(username)
         secret = validate_password(password)
+        role_name = normalize_role(role)
         key = clean.lower()
         if key in self._by_name:
             raise CredentialError("username is already taken")
@@ -114,18 +135,31 @@ class TeamDirectory:
             username=clean,
             password_hash=hash_password(secret),
             settings=UserSettings(),
+            role=role_name,
+            is_active=True,
+            created_by=created_by,
         )
         self._by_name[key] = user_id
-        token = self._open_session(user_id)
-        return AccountUser(id=user_id, username=clean), token
+        token = self._open_session(user_id) if open_session else None
+        return self._account(self._users[user_id]), token
+
+    def register(self, username: str, password: str) -> tuple[AccountUser, str]:
+        """Legacy self-serve create (tests). HTTP registration is disabled."""
+        user, token = self.create_user(
+            username, password, role="user", open_session=True
+        )
+        assert token is not None
+        return user, token
 
     def login(self, username: str, password: str) -> tuple[AccountUser, str]:
         clean = username.strip()
         rec = self._users.get(self._by_name.get(clean.lower(), ""))
         if rec is None or not verify_password(password, rec.password_hash):
             raise CredentialError("username or password is incorrect")
+        if not rec.is_active:
+            raise CredentialError("account is disabled")
         token = self._open_session(rec.id)
-        return AccountUser(id=rec.id, username=rec.username), token
+        return self._account(rec), token
 
     def user_for_token(self, token: str) -> AccountUser | None:
         if not token:
@@ -136,9 +170,41 @@ class TeamDirectory:
                 self._sessions.pop(hash_session_token(token), None)
             return None
         user = self._users.get(rec.user_id)
-        if user is None:
+        if user is None or not user.is_active:
             return None
-        return AccountUser(id=user.id, username=user.username)
+        return self._account(user)
+
+    def get_user(self, user_id: str) -> AccountUser | None:
+        rec = self._users.get(user_id)
+        if rec is None:
+            return None
+        return self._account(rec)
+
+    def list_users(self) -> list[AccountUser]:
+        rows = [self._account(rec) for rec in self._users.values()]
+        return sorted(rows, key=lambda u: u.username.lower())
+
+    def update_user(
+        self,
+        user_id: str,
+        *,
+        role: str | None = None,
+        is_active: bool | None = None,
+        password: str | None = None,
+    ) -> AccountUser:
+        rec = self._require_user(user_id)
+        if role is not None:
+            rec.role = normalize_role(role)
+        if is_active is not None:
+            rec.is_active = bool(is_active)
+        if password is not None:
+            rec.password_hash = hash_password(validate_password(password))
+        return self._account(rec)
+
+    def count_admins(self) -> int:
+        return sum(
+            1 for rec in self._users.values() if rec.role == "admin" and rec.is_active
+        )
 
     def logout(self, token: str) -> None:
         if token:
@@ -152,6 +218,16 @@ class TeamDirectory:
         rec = self._require_user(user_id)
         rec.settings = settings
         return settings
+
+    def get_host_setting(self, key: str) -> Any | None:
+        return self._host_settings.get(key)
+
+    def set_host_setting(self, key: str, value: Any, *, updated_by: str | None = None) -> Any:
+        self._host_settings[key] = value
+        return value
+
+    def delete_host_setting(self, key: str) -> None:
+        self._host_settings.pop(key, None)
 
     def list_threads(self, user_id: str) -> list[ThreadRow]:
         rows = [row for owner, row in self._threads.values() if owner == user_id]
@@ -266,6 +342,14 @@ class TeamDirectory:
         )
         self._attachments.setdefault(thread_id, []).append(row)
         return row
+
+    def _account(self, rec: _UserRec) -> AccountUser:
+        return AccountUser(
+            id=rec.id,
+            username=rec.username,
+            role=rec.role,
+            is_active=rec.is_active,
+        )
 
     def _open_session(self, user_id: str) -> str:
         token = new_session_token()

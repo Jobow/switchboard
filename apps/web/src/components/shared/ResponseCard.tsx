@@ -9,12 +9,16 @@ import {
   formatLatency,
   formatTokenUsage,
 } from "@/lib/formatStats";
+import { phaseLabel } from "@/lib/phaseLabel";
+import { formatRouteExplain } from "@/lib/routeExplain";
 
 type Props = {
   message: ChatMessage;
   showRegenerate?: boolean;
+  cloudAvailable?: boolean;
   onCopy: (content: string) => void;
   onRegenerate?: () => void;
+  onForceCloud?: () => void;
 };
 
 function looksLikeMarkdown(content: string): boolean {
@@ -45,8 +49,10 @@ function useLiveElapsed(active: boolean, startedAt?: number): number {
 export default function ResponseCard({
   message,
   showRegenerate,
+  cloudAvailable,
   onCopy,
   onRegenerate,
+  onForceCloud,
 }: Props) {
   const isUser = message.role === "user";
   const liveElapsedMs = useLiveElapsed(
@@ -58,6 +64,14 @@ export default function ResponseCard({
   const attachments = message.meta?.attachments || [];
   const thinking = message.thinking?.trim() || "";
   const phase = message.phase || (message.streaming ? "thinking" : undefined);
+  const explainLabel = formatRouteExplain(message.meta?.explain);
+  const showForceCloud =
+    Boolean(onForceCloud) &&
+    Boolean(cloudAvailable) &&
+    (message.streaming ||
+      Boolean(message.error) ||
+      message.meta?.route === "ollama" ||
+      message.meta?.route === "unsloth");
 
   if (isUser) {
     const short =
@@ -70,8 +84,8 @@ export default function ResponseCard({
     return (
       <div className="flex justify-end">
         <div
-          className={`max-w-xl px-4 py-2.5 bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container flex flex-col gap-2 ${
-            short ? "rounded-full" : "rounded-2xl rounded-br-md"
+          className={`max-w-xl px-4 py-2.5 bg-brand-navy text-on-brand-navy flex flex-col gap-2 shadow-sm ${
+            short ? "rounded-full" : "rounded-3xl rounded-br-md"
           }`}
         >
           {attachments.length > 0 ? (
@@ -120,15 +134,35 @@ export default function ResponseCard({
       }`
     : "Switchboard";
 
+  const waitingLabel = phaseLabel(
+    phase,
+    Boolean(message.streaming),
+    message.waitMs,
+  );
+
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 flex-wrap">
         <div className="w-6 h-6 rounded-full bg-light-primary-soft dark:bg-dark-primary-soft text-light-on-primary-soft dark:text-dark-on-primary-soft flex items-center justify-center shrink-0">
           <span className="font-label text-label-sm">S</span>
         </div>
         <span className="font-code text-code-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
           {modelLabel}
         </span>
+        {message.streaming && waitingLabel && !message.content ? (
+          <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant animate-pulse">
+            {waitingLabel} {formatElapsed(liveElapsedMs)}
+          </span>
+        ) : null}
+        {message.streaming && !message.content && showForceCloud ? (
+          <button
+            type="button"
+            className="text-light-primary dark:text-dark-primary hover:underline font-label text-label-sm"
+            onClick={onForceCloud}
+          >
+            Force cloud
+          </button>
+        ) : null}
       </div>
 
       <div className="pl-8 flex flex-col gap-3 min-w-0">
@@ -173,7 +207,8 @@ export default function ResponseCard({
               <ChatMarkdown content={message.content} />
             )}
           </div>
-        ) : message.streaming && phase === "generating" ? (
+        ) : message.streaming &&
+          (phase === "generating" || phase === "writing") ? (
           <span
             className="inline-flex items-center gap-1 font-label text-label-md text-light-on-surface-variant"
             aria-live="polite"
@@ -186,20 +221,66 @@ export default function ResponseCard({
         ) : null}
 
         {message.error ? (
-          <p className="rounded-full bg-light-error-container px-4 py-2 font-body text-body-sm text-light-error dark:text-dark-error w-fit">
-            {message.error}
-          </p>
+          <div className="flex flex-col gap-2 items-start">
+            <p className="rounded-full bg-light-error-container px-4 py-2 font-body text-body-sm text-light-error dark:text-dark-error w-fit">
+              {message.error}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {showRegenerate && onRegenerate ? (
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full border border-light-outline-variant font-label text-label-sm hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                  onClick={onRegenerate}
+                >
+                  Retry
+                </button>
+              ) : null}
+              {showForceCloud && onForceCloud ? (
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full border border-light-outline-variant font-label text-label-sm hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                  onClick={onForceCloud}
+                >
+                  Force cloud
+                </button>
+              ) : null}
+            </div>
+          </div>
         ) : null}
 
         {message.streaming && message.content ? (
-          <div className="font-code text-code-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-            Streaming · {formatElapsed(liveElapsedMs)}
+          <div className="font-code text-code-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums flex flex-wrap gap-2">
+            <span>
+              Streaming · {formatElapsed(liveElapsedMs)}
+              {tokenLabel
+                ? ` · Tokens ${tokenLabel}${
+                    message.meta?.tokens_estimated ? " (est.)" : ""
+                  }`
+                : ""}
+            </span>
+            {showForceCloud ? (
+              <button
+                type="button"
+                className="text-light-primary dark:text-dark-primary hover:underline font-label text-label-sm"
+                onClick={onForceCloud}
+              >
+                Force cloud
+              </button>
+            ) : null}
           </div>
+        ) : null}
+
+        {explainLabel && !message.streaming ? (
+          <details className="font-code text-code-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            <summary className="cursor-pointer list-none hover:underline">
+              {explainLabel}
+            </summary>
+          </details>
         ) : null}
 
         {message.content && !message.streaming ? (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 flex-wrap">
               <button
                 type="button"
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm"
@@ -225,11 +306,31 @@ export default function ResponseCard({
                   Regenerate
                 </button>
               ) : null}
+              {showForceCloud && onForceCloud ? (
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm"
+                  onClick={onForceCloud}
+                >
+                  <span
+                    className="material-symbols-outlined text-sm"
+                    aria-hidden
+                  >
+                    cloud
+                  </span>
+                  Force cloud
+                </button>
+              ) : null}
             </div>
             {(latencyLabel || tokenLabel) && (
               <div className="flex flex-col items-end gap-0.5 font-code text-code-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
                 {latencyLabel ? <span>Time {latencyLabel}</span> : null}
-                {tokenLabel ? <span>Tokens {tokenLabel}</span> : null}
+                {tokenLabel ? (
+                  <span>
+                    Tokens {tokenLabel}
+                    {message.meta?.tokens_estimated ? " (est.)" : ""}
+                  </span>
+                ) : null}
               </div>
             )}
           </div>

@@ -1,6 +1,11 @@
 import pytest
 
-from switchboard.messages import last_user_text, normalize_messages
+from switchboard.messages import (
+    LOCAL_ATTACHMENT_EXCERPT_CHARS,
+    last_user_text,
+    normalize_messages,
+    truncate_attachment_excerpts,
+)
 from switchboard.system_prompt import SYSTEM_PROMPT
 
 
@@ -39,3 +44,25 @@ def test_last_user_text() -> None:
 def test_normalize_requires_content() -> None:
     with pytest.raises(ValueError):
         normalize_messages(None, prompt="")
+
+
+def test_truncate_attachment_excerpts_caps_local_body() -> None:
+    body = "x" * (LOCAL_ATTACHMENT_EXCERPT_CHARS + 500)
+    messages = [
+        {
+            "role": "user",
+            "content": f"Please review.\n\nAttached context:\n--- a.txt ---\n{body}",
+        }
+    ]
+    out = truncate_attachment_excerpts(messages, max_excerpt_chars=200)
+    content = out[0]["content"]
+    assert "Attached context:" in content
+    assert "…[truncated for local]" in content
+    excerpt = content.split("Attached context:", 1)[1]
+    assert len(excerpt) < len(body)
+    assert messages[0]["content"].endswith(body)  # original untouched
+
+
+def test_truncate_attachment_excerpts_noop_without_marker() -> None:
+    messages = [{"role": "user", "content": "hello"}]
+    assert truncate_attachment_excerpts(messages) == messages

@@ -59,43 +59,33 @@ export default function ChatComposer({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    el.style.height = "auto";
+    el.style.height = "0px";
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [value]);
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (waiting) {
-      onStop();
-      return;
-    }
+    if (waiting || uploading) return;
+    if (!value.trim() && attachments.length === 0) return;
     onSubmit();
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      if (!waiting && !uploading) onSubmit();
+      if (waiting || uploading) return;
+      if (!value.trim() && attachments.length === 0) return;
+      onSubmit();
     }
   }
 
-  function takeFiles(fileList: FileList | File[] | null) {
-    if (!fileList || !onAttach) return;
-    Array.from(fileList).forEach((file) => onAttach(file));
+  function takeFiles(list: FileList | null) {
+    if (!list || !onAttach) return;
+    Array.from(list).forEach((file) => onAttach(file));
   }
 
   function onPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    const clipboard = event.clipboardData;
-    if (!clipboard) return;
-
-    const files = Array.from(clipboard.files || []);
-    if (files.length > 0 && onAttach) {
-      event.preventDefault();
-      takeFiles(files);
-      return;
-    }
-
-    const text = clipboard.getData("text/plain");
+    const text = event.clipboardData.getData("text");
     if (!text) return;
     const next = maybeFencePastedCode(text);
     if (next === text) return;
@@ -140,14 +130,14 @@ export default function ChatComposer({
     (value.trim().length > 0 || attachments.length > 0);
 
   return (
-    <div className="px-6 py-4 border-t border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface">
+    <div className="px-4 sm:px-6 pb-5 pt-2">
       <div className="max-w-3xl mx-auto flex flex-col gap-2">
         {attachments.length > 0 ? (
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2 px-1">
             {attachments.map((file) => (
               <span
                 key={file.id}
-                className="inline-flex items-center gap-2 max-w-full pl-2.5 pr-1.5 py-1.5 rounded-full bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface"
+                className="inline-flex items-center gap-2 max-w-full pl-2.5 pr-1.5 py-1.5 rounded-xl bg-light-surface/90 dark:bg-dark-surface/90 border border-light-outline-variant/80 dark:border-dark-outline-variant/80 text-light-on-surface dark:text-dark-on-surface shadow-sm"
               >
                 <span
                   className="material-symbols-outlined text-base text-light-primary dark:text-dark-primary shrink-0"
@@ -173,7 +163,7 @@ export default function ChatComposer({
                 <button
                   type="button"
                   aria-label={`Remove ${file.filename}`}
-                  className="inline-flex h-6 w-6 items-center justify-center rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-error hover:bg-light-surface dark:hover:bg-dark-surface"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-lg text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-error hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
                   onClick={() => onRemoveAttachment?.(file.id)}
                 >
                   <span className="material-symbols-outlined text-sm">close</span>
@@ -183,27 +173,30 @@ export default function ChatComposer({
           </div>
         ) : null}
 
-        <form onSubmit={handleSubmit} className="flex items-end gap-2">
+        <form
+          onSubmit={handleSubmit}
+          className="flex items-end gap-2"
+          onDragOver={onDragOver}
+          onDragLeave={onDragLeave}
+          onDrop={onDrop}
+        >
           <div
-            onDragOver={onDragOver}
-            onDragLeave={onDragLeave}
-            onDrop={onDrop}
-            className={`flex-1 flex flex-col rounded-xl border px-4 py-2 transition-colors ${
+            className={`flex-1 flex flex-col rounded-3xl border px-4 py-3 shadow-[0_10px_40px_-24px_rgba(8,8,64,0.45)] transition-all duration-200 ${
               dragging
-                ? "border-light-primary dark:border-dark-primary bg-light-primary-soft/40 dark:bg-dark-primary-soft/40 ring-1 ring-light-primary dark:ring-dark-primary"
-                : "border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low focus-within:border-light-primary dark:focus-within:border-dark-primary focus-within:ring-1 focus-within:ring-light-primary"
+                ? "border-light-primary dark:border-dark-primary bg-light-primary-soft/50 dark:bg-dark-primary-soft/40 ring-1 ring-light-primary dark:ring-dark-primary"
+                : "border-light-outline-variant/80 dark:border-dark-outline-variant/80 bg-light-surface/90 dark:bg-dark-surface/85 backdrop-blur-md focus-within:border-light-primary dark:focus-within:border-dark-primary focus-within:ring-1 focus-within:ring-light-primary/40"
             }`}
           >
             {dragging ? (
               <p className="font-label text-label-md text-light-primary dark:text-dark-primary py-6 text-center">
-                Drop text files to attach
+                Drop files to attach
               </p>
             ) : (
               <textarea
                 ref={ref}
                 rows={1}
                 value={value}
-                placeholder="Message Switchboard… paste code or drop files"
+                placeholder="Message Switchboard…"
                 aria-label="Message"
                 className="w-full resize-none overflow-hidden bg-transparent border-0 p-0 font-body text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:ring-0 focus:outline-none max-h-[200px]"
                 onChange={(e) => onChange(e.target.value)}
@@ -226,9 +219,9 @@ export default function ChatComposer({
                 />
                 <button
                   type="button"
-                  title="Attach text files"
+                  title="Attach files"
                   disabled={uploading || waiting}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm disabled:opacity-50"
                   onClick={() => fileRef.current?.click()}
                 >
                   <span
@@ -242,9 +235,9 @@ export default function ChatComposer({
                 {onToggleParams ? (
                   <button
                     type="button"
-                    title="Model parameters"
+                    title="Routing & parameters"
                     aria-label="Model parameters"
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm"
                     onClick={onToggleParams}
                   >
                     <span
@@ -253,7 +246,7 @@ export default function ChatComposer({
                     >
                       tune
                     </span>
-                    Params
+                    Route
                   </button>
                 ) : null}
                 {uploading ? (
@@ -268,8 +261,8 @@ export default function ChatComposer({
                   </span>
                 ) : null}
               </div>
-              <span className="hidden sm:inline font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-right">
-                Drop files · large pastes become code blocks
+              <span className="hidden sm:inline font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Enter to send
               </span>
             </div>
           </div>
@@ -278,7 +271,7 @@ export default function ChatComposer({
             <button
               type="button"
               aria-label="Stop generating"
-              className="inline-flex items-center justify-center w-11 h-11 shrink-0 rounded-full bg-light-error dark:bg-dark-error text-white hover:opacity-90"
+              className="inline-flex items-center justify-center w-12 h-12 shrink-0 rounded-2xl bg-light-error dark:bg-dark-error text-white hover:opacity-90 shadow-md"
               onClick={onStop}
             >
               <span className="material-symbols-outlined text-lg">stop</span>
@@ -288,7 +281,7 @@ export default function ChatComposer({
               type="submit"
               aria-label="Send message"
               disabled={!canSend}
-              className="inline-flex items-center justify-center w-11 h-11 shrink-0 rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container hover:bg-light-primary dark:hover:bg-dark-primary disabled:opacity-40"
+              className="inline-flex items-center justify-center w-12 h-12 shrink-0 rounded-2xl bg-brand-navy text-on-brand-navy hover:brightness-110 disabled:opacity-40 shadow-md transition-all duration-200"
             >
               <span className="material-symbols-outlined text-lg">send</span>
             </button>

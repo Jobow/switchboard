@@ -1,6 +1,10 @@
+from pathlib import Path
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from switchboard.config import load_config
 from switchboard.directory import TeamDirectory
 from switchboard.passwords import (
     CredentialError,
@@ -12,7 +16,28 @@ from switchboard.passwords import (
 from switchboard.serve import create_app
 from switchboard.store import ThreadStore
 from switchboard.uploads import UploadError, excerpt_from_upload
-from tests.test_auth_serve import _failing_client, settings  # noqa: F401
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SWITCHBOARD_TOML = REPO_ROOT / "config" / "switchboard.toml"
+
+
+def _failing_client() -> httpx.Client:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"error": "down"})
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+@pytest.fixture
+def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("SWITCHBOARD_API_TOKENS", "team-secret")
+    cfg = load_config(SWITCHBOARD_TOML)
+    object.__setattr__(cfg, "sqlite_path", str(tmp_path / "app.sqlite"))
+    object.__setattr__(cfg, "audit_dir", str(tmp_path / "audit"))
+    object.__setattr__(cfg, "ollama_timeout_s", 1)
+    object.__setattr__(cfg, "cloud_timeout_s", 1)
+    object.__setattr__(cfg, "route_deadline_s", 2)
+    return cfg
 
 
 def test_password_round_trip() -> None:
@@ -38,20 +63,23 @@ def test_excerpt_rejects_binary_and_keeps_text() -> None:
 
 
 def test_users_cannot_read_each_others_threads(settings) -> None:
+    directory = TeamDirectory()
+    directory.create_user("ada", "password1")
+    directory.create_user("bea", "password2")
     app = create_app(
         config=settings,
         http_client=_failing_client(),
         store=ThreadStore(settings.sqlite_path),
-        directory=TeamDirectory(),
+        directory=directory,
     )
     ada = TestClient(app)
     bea = TestClient(app)
     assert ada.post(
-        "/auth/register",
+        "/auth/login",
         json={"username": "ada", "password": "password1"},
     ).status_code == 200
     assert bea.post(
-        "/auth/register",
+        "/auth/login",
         json={"username": "bea", "password": "password2"},
     ).status_code == 200
 
@@ -65,14 +93,16 @@ def test_users_cannot_read_each_others_threads(settings) -> None:
 
 
 def test_login_rejects_bad_password(settings) -> None:
+    directory = TeamDirectory()
+    directory.create_user("ada", "password1")
     app = create_app(
         config=settings,
         http_client=_failing_client(),
         store=ThreadStore(settings.sqlite_path),
-        directory=TeamDirectory(),
+        directory=directory,
     )
     client = TestClient(app)
-    client.post("/auth/register", json={"username": "ada", "password": "password1"})
+    client.post("/auth/login", json={"username": "ada", "password": "password1"})
     client.post("/auth/logout")
     denied = client.post(
         "/auth/login", json={"username": "ada", "password": "wrongpass"}
@@ -81,14 +111,16 @@ def test_login_rejects_bad_password(settings) -> None:
 
 
 def test_attachment_stores_text_and_rejects_type(settings) -> None:
+    directory = TeamDirectory()
+    directory.create_user("ada", "password1")
     app = create_app(
         config=settings,
         http_client=_failing_client(),
         store=ThreadStore(settings.sqlite_path),
-        directory=TeamDirectory(),
+        directory=directory,
     )
     client = TestClient(app)
-    client.post("/auth/register", json={"username": "ada", "password": "password1"})
+    client.post("/auth/login", json={"username": "ada", "password": "password1"})
     thread_id = client.post("/threads", json={"title": "files"}).json()["data"]["id"]
     ok = client.post(
         f"/threads/{thread_id}/attachments",

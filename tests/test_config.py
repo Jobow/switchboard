@@ -19,7 +19,8 @@ def test_load_committed_config_defaults_to_ollama() -> None:
     assert config.unsloth_load_in_4bit is True
     assert config.unsloth_max_seq_length == 1024
     assert config.cloud_base_url == "https://generativelanguage.googleapis.com/v1beta/openai/"
-    assert config.cloud_model == "gemini-4-hydrogen"
+    assert config.cloud_model == "gemini-3.5-flash-lite"
+    assert "Switchboard" in config.profiles["chat"].system_prompt
     assert config.cloud_api_key == ""
     assert config.cloud_configured is False
     assert config.local_first is False
@@ -35,6 +36,7 @@ def test_load_committed_config_defaults_to_ollama() -> None:
     assert config.cloud_timeout_s == 45
     assert config.status_timeout_s == 8
     assert config.route_deadline_s == 240
+    assert config.local_ttft_s == 35
 
 
 def test_cloud_key_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:

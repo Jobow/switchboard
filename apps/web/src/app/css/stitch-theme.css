@@ -149,3 +149,73 @@
 .text-balance-pretty {
   text-wrap: pretty;
 }
+
+/* Workspace atmosphere — shared by shell + auth */
+.sb-atmosphere {
+  background-color: var(--color-light-background);
+  background-image:
+    radial-gradient(ellipse 90% 70% at 0% 0%, rgba(0, 88, 195, 0.1), transparent 55%),
+    radial-gradient(ellipse 70% 50% at 100% 100%, rgba(8, 8, 64, 0.08), transparent 50%),
+    linear-gradient(180deg, #f5f7fb 0%, #eef2f8 100%);
+}
+
+.dark .sb-atmosphere,
+html.dark .sb-atmosphere {
+  background-color: var(--color-dark-background);
+  background-image:
+    radial-gradient(ellipse 90% 70% at 0% 0%, rgba(96, 165, 250, 0.1), transparent 55%),
+    radial-gradient(ellipse 70% 50% at 100% 100%, rgba(8, 8, 64, 0.55), transparent 50%),
+    linear-gradient(180deg, #0b0f17 0%, #0f1520 100%);
+}
+
+.sb-fade-in {
+  animation: sb-fade-in 280ms ease-out both;
+}
+
+.sb-rise {
+  animation: sb-rise 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sb-panel-in {
+  animation: sb-panel-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes sb-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sb-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes sb-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sb-fade-in,
+  .sb-rise,
+  .sb-panel-in {
+    animation: none;
+  }
+}
+

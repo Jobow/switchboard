@@ -34,7 +34,6 @@ type AppContextValue = {
   setRoutingOpen: (open: boolean) => void;
   setParamsPanelOpen: (open: boolean) => void;
   refreshMeta: () => Promise<void>;
-  register: (username: string, password: string) => Promise<AuthResult>;
   login: (username: string, password: string) => Promise<AuthResult>;
   logout: () => Promise<void>;
   saveRouting: (next: RoutingSettings) => Promise<AuthResult>;
@@ -167,12 +166,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [applySession, refreshMeta],
   );
 
-  const register = useCallback(
-    (username: string, password: string) =>
-      submitAuth("/auth/register", username, password),
-    [submitAuth],
-  );
-
   const login = useCallback(
     (username: string, password: string) =>
       submitAuth("/auth/login", username, password),
@@ -230,7 +223,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setRoutingOpen,
       setParamsPanelOpen,
       refreshMeta,
-      register,
       login,
       logout,
       saveRouting,
@@ -246,7 +238,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       routingOpen,
       paramsPanelOpen,
       refreshMeta,
-      register,
       login,
       logout,
       saveRouting,

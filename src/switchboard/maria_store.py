@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import threading
@@ -23,6 +24,7 @@ from switchboard.passwords import (
     validate_username,
     verify_password,
 )
+from switchboard.roles import normalize_role
 from switchboard.store import MessageRow, ThreadRow
 
 SCHEMA = """
@@ -31,6 +33,9 @@ CREATE TABLE IF NOT EXISTS users (
     username VARCHAR(32) NOT NULL,
     username_key VARCHAR(32) NOT NULL UNIQUE,
     password_hash VARCHAR(200) NOT NULL,
+    role VARCHAR(16) NOT NULL DEFAULT 'user',
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    created_by VARCHAR(36) NULL,
     created_at VARCHAR(40) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -47,6 +52,13 @@ CREATE TABLE IF NOT EXISTS user_settings (
     profile VARCHAR(16) NOT NULL,
     temperature DOUBLE NOT NULL,
     max_completion_tokens INT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS host_settings (
+    setting_key VARCHAR(64) PRIMARY KEY,
+    value_json MEDIUMTEXT NOT NULL,
+    updated_at VARCHAR(40) NOT NULL,
+    updated_by VARCHAR(36) NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS threads (
@@ -79,6 +91,12 @@ CREATE TABLE IF NOT EXISTS attachments (
     INDEX idx_attachments_thread (thread_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 """
+
+_MIGRATIONS = (
+    "ALTER TABLE users ADD COLUMN role VARCHAR(16) NOT NULL DEFAULT 'user'",
+    "ALTER TABLE users ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1",
+    "ALTER TABLE users ADD COLUMN created_by VARCHAR(36) NULL",
+)
 
 
 def _now() -> datetime:
@@ -128,10 +146,43 @@ class MariaDirectory:
                     sql = statement.strip()
                     if sql:
                         cur.execute(sql)
+                for migration in _MIGRATIONS:
+                    try:
+                        cur.execute(migration)
+                    except pymysql.err.OperationalError as exc:
+                        # Duplicate column name = already migrated.
+                        if exc.args and exc.args[0] == 1060:
+                            continue
+                        raise
+                # Brownfield: if accounts exist but none are admin, promote the
+                # earliest user so the host is not locked out of Admin UI.
+                cur.execute(
+                    "SELECT COUNT(*) AS n FROM users WHERE role='admin' AND is_active=1"
+                )
+                admins = int((cur.fetchone() or {}).get("n") or 0)
+                if admins == 0:
+                    cur.execute(
+                        "SELECT id FROM users ORDER BY created_at ASC LIMIT 1"
+                    )
+                    first = cur.fetchone()
+                    if first:
+                        cur.execute(
+                            "UPDATE users SET role='admin' WHERE id=%s",
+                            (first["id"],),
+                        )
 
-    def register(self, username: str, password: str) -> tuple[AccountUser, str]:
+    def create_user(
+        self,
+        username: str,
+        password: str,
+        *,
+        role: str = "user",
+        created_by: str | None = None,
+        open_session: bool = False,
+    ) -> tuple[AccountUser, str | None]:
         clean = validate_username(username)
         secret = validate_password(password)
+        role_name = normalize_role(role)
         user_id = str(uuid.uuid4())
         now = _iso()
         with self._lock, self._db() as conn, conn.cursor() as cur:
@@ -142,30 +193,62 @@ class MariaDirectory:
             if cur.fetchone():
                 raise CredentialError("username is already taken")
             cur.execute(
-                "INSERT INTO users (id, username, username_key, password_hash, created_at) "
-                "VALUES (%s, %s, %s, %s, %s)",
-                (user_id, clean, clean.lower(), hash_password(secret), now),
+                "INSERT INTO users (id, username, username_key, password_hash, role, "
+                "is_active, created_by, created_at) "
+                "VALUES (%s, %s, %s, %s, %s, 1, %s, %s)",
+                (
+                    user_id,
+                    clean,
+                    clean.lower(),
+                    hash_password(secret),
+                    role_name,
+                    created_by,
+                    now,
+                ),
             )
             cur.execute(
                 "INSERT INTO user_settings (user_id, route, profile, temperature, max_completion_tokens) "
                 "VALUES (%s, 'auto', 'chat', 0.4, 128)",
                 (user_id,),
             )
-        token = self._open_session(user_id)
-        return AccountUser(id=user_id, username=clean), token
+        token = self._open_session(user_id) if open_session else None
+        return (
+            AccountUser(
+                id=user_id, username=clean, role=role_name, is_active=True
+            ),
+            token,
+        )
+
+    def register(self, username: str, password: str) -> tuple[AccountUser, str]:
+        user, token = self.create_user(
+            username, password, role="user", open_session=True
+        )
+        assert token is not None
+        return user, token
 
     def login(self, username: str, password: str) -> tuple[AccountUser, str]:
         clean = username.strip()
         with self._lock, self._db() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT id, username, password_hash FROM users WHERE username_key = %s",
+                "SELECT id, username, password_hash, role, is_active FROM users "
+                "WHERE username_key = %s",
                 (clean.lower(),),
             )
             row = cur.fetchone()
         if row is None or not verify_password(password, row["password_hash"]):
             raise CredentialError("username or password is incorrect")
+        if not int(row.get("is_active", 1)):
+            raise CredentialError("account is disabled")
         token = self._open_session(row["id"])
-        return AccountUser(id=row["id"], username=row["username"]), token
+        return (
+            AccountUser(
+                id=row["id"],
+                username=row["username"],
+                role=str(row.get("role") or "user"),
+                is_active=bool(int(row.get("is_active", 1))),
+            ),
+            token,
+        )
 
     def user_for_token(self, token: str) -> AccountUser | None:
         if not token:
@@ -173,8 +256,9 @@ class MariaDirectory:
         token_hash = hash_session_token(token)
         with self._lock, self._db() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT s.user_id, s.expires_at, u.username FROM sessions s "
-                "JOIN users u ON u.id = s.user_id WHERE s.token_hash = %s",
+                "SELECT s.user_id, s.expires_at, u.username, u.role, u.is_active "
+                "FROM sessions s JOIN users u ON u.id = s.user_id "
+                "WHERE s.token_hash = %s",
                 (token_hash,),
             )
             row = cur.fetchone()
@@ -183,7 +267,124 @@ class MariaDirectory:
             if row["expires_at"] <= _iso():
                 cur.execute("DELETE FROM sessions WHERE token_hash = %s", (token_hash,))
                 return None
-        return AccountUser(id=row["user_id"], username=row["username"])
+            if not int(row.get("is_active", 1)):
+                return None
+        return AccountUser(
+            id=row["user_id"],
+            username=row["username"],
+            role=str(row.get("role") or "user"),
+            is_active=True,
+        )
+
+    def get_user(self, user_id: str) -> AccountUser | None:
+        with self._lock, self._db() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, username, role, is_active FROM users WHERE id = %s",
+                (user_id,),
+            )
+            row = cur.fetchone()
+        if row is None:
+            return None
+        return AccountUser(
+            id=row["id"],
+            username=row["username"],
+            role=str(row.get("role") or "user"),
+            is_active=bool(int(row.get("is_active", 1))),
+        )
+
+    def list_users(self) -> list[AccountUser]:
+        with self._lock, self._db() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, username, role, is_active FROM users ORDER BY username_key"
+            )
+            rows = cur.fetchall()
+        return [
+            AccountUser(
+                id=row["id"],
+                username=row["username"],
+                role=str(row.get("role") or "user"),
+                is_active=bool(int(row.get("is_active", 1))),
+            )
+            for row in rows
+        ]
+
+    def update_user(
+        self,
+        user_id: str,
+        *,
+        role: str | None = None,
+        is_active: bool | None = None,
+        password: str | None = None,
+    ) -> AccountUser:
+        fields: list[str] = []
+        values: list[Any] = []
+        if role is not None:
+            fields.append("role=%s")
+            values.append(normalize_role(role))
+        if is_active is not None:
+            fields.append("is_active=%s")
+            values.append(1 if is_active else 0)
+        if password is not None:
+            fields.append("password_hash=%s")
+            values.append(hash_password(validate_password(password)))
+        if not fields:
+            user = self.get_user(user_id)
+            if user is None:
+                raise CredentialError("unknown user")
+            return user
+        values.append(user_id)
+        with self._lock, self._db() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"UPDATE users SET {', '.join(fields)} WHERE id=%s",
+                tuple(values),
+            )
+            if cur.rowcount == 0:
+                raise CredentialError("unknown user")
+        user = self.get_user(user_id)
+        if user is None:
+            raise CredentialError("unknown user")
+        return user
+
+    def count_admins(self) -> int:
+        with self._lock, self._db() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) AS n FROM users WHERE role='admin' AND is_active=1"
+            )
+            row = cur.fetchone()
+        return int(row["n"] if row else 0)
+
+    def get_host_setting(self, key: str) -> Any | None:
+        with self._lock, self._db() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT value_json FROM host_settings WHERE setting_key=%s",
+                (key,),
+            )
+            row = cur.fetchone()
+        if row is None:
+            return None
+        try:
+            return json.loads(row["value_json"])
+        except json.JSONDecodeError:
+            return None
+
+    def set_host_setting(
+        self, key: str, value: Any, *, updated_by: str | None = None
+    ) -> Any:
+        payload = json.dumps(value)
+        now = _iso()
+        with self._lock, self._db() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO host_settings (setting_key, value_json, updated_at, updated_by) "
+                "VALUES (%s, %s, %s, %s) "
+                "ON DUPLICATE KEY UPDATE value_json=VALUES(value_json), "
+                "updated_at=VALUES(updated_at), updated_by=VALUES(updated_by)",
+                (key, payload, now, updated_by),
+            )
+        return value
+
+    def delete_host_setting(self, key: str) -> None:
+        with self._lock, self._db() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM host_settings WHERE setting_key=%s", (key,))
 
     def logout(self, token: str) -> None:
         if not token:

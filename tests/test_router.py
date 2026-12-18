@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import json
+import time
+from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
 import pytest
 
 from switchboard.config import load_config
+from switchboard.result import StreamDelta
 from switchboard.router import RouterError, route_prompt, stream_route_prompt
 
 
@@ -305,9 +309,13 @@ def test_stream_route_emits_meta_tokens_done(
         )
     )
     assert events[0]["type"] == "status"
-    assert events[0]["phase"] == "thinking"
-    assert events[1]["type"] == "meta"
-    assert events[1]["route"] == "ollama"
+    assert events[0]["phase"] == "routing"
+    assert "explain" in events[0]
+    assert events[1]["type"] == "status"
+    assert events[1]["phase"] == "thinking"
+    meta = next(e for e in events if e["type"] == "meta")
+    assert meta["route"] == "ollama"
+    assert "explain" in meta
     assert [e for e in events if e["type"] == "token"] == [
         {"type": "token", "text": "A"},
         {"type": "token", "text": "B"},
@@ -353,9 +361,111 @@ def test_stream_fallback_before_first_token(
     )
     assert OLLAMA_CHAT in calls and CLOUD_CHAT in calls
     assert events[0]["type"] == "status"
-    assert events[0]["phase"] == "thinking"
+    assert events[0]["phase"] == "routing"
+    assert events[1]["type"] == "status"
+    assert events[1]["phase"] == "thinking"
     meta = next(e for e in events if e["type"] == "meta")
     assert meta["route"] == "cloud"
     assert meta["fallback"] is True
     assert events[-1]["type"] == "done"
     assert events[-1]["response"] == "C"
+    assert "explain" in events[-1]
+
+
+def test_stream_ttft_timeout_falls_back_to_cloud(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import switchboard.router as router_mod
+
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "test-key")
+    config = replace(
+        load_config(SWITCHBOARD_TOML),
+        local_ttft_s=1,
+        ollama_timeout_s=30,
+    )
+    calls: list[str] = []
+
+    def fake_stream(
+        target: str,
+        *,
+        messages,
+        config,
+        client,
+        timeout: float,
+        profile,
+    ) -> Iterator[StreamDelta]:
+        calls.append(target)
+        if target == "ollama":
+
+            def hang() -> Iterator[StreamDelta]:
+                time.sleep(5)
+                yield StreamDelta(text="late", model="local", done=True)
+
+            return hang()
+
+        def cloud() -> Iterator[StreamDelta]:
+            yield StreamDelta(
+                text="fast",
+                model="gemini-test",
+                prompt_tokens=2,
+                completion_tokens=1,
+                done=True,
+            )
+
+        return cloud()
+
+    monkeypatch.setattr(router_mod, "_stream_target", fake_stream)
+
+    events = list(
+        stream_route_prompt(
+            [{"role": "user", "content": "hi"}],
+            route="ollama",
+            config=config,
+            http_client=_client(lambda request: httpx.Response(500)),
+            runs_dir=tmp_path,
+        )
+    )
+    assert calls == ["ollama", "cloud"]
+    heartbeats = [
+        e
+        for e in events
+        if e.get("type") == "status"
+        and e.get("phase") == "thinking"
+        and "wait_ms" in e
+    ]
+    assert heartbeats, "expected TTFT heartbeats with wait_ms"
+    meta = next(e for e in events if e["type"] == "meta")
+    assert meta["route"] == "cloud"
+    assert meta["fallback"] is True
+    assert meta["failed_side"] == "ollama"
+    assert meta["explain"].get("fallback_reason") == "ttft_timeout"
+    assert events[-1]["type"] == "done"
+    assert events[-1]["response"] == "fast"
+
+
+def test_stream_local_truncates_attachment_context(
+    config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "")
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content.decode("utf-8"))
+        sent.append(payload["messages"][-1]["content"])
+        return httpx.Response(200, content=_ollama_stream_body("ok"))
+
+    big = "Z" * 3000
+    prompt = f"Please review.\n\nAttached context:\n--- doc.txt ---\n{big}"
+    events = list(
+        stream_route_prompt(
+            [{"role": "user", "content": prompt}],
+            route="ollama",
+            config=config,
+            http_client=_client(handler),
+            runs_dir=tmp_path,
+        )
+    )
+    assert events[-1]["type"] == "done"
+    assert sent, "expected ollama request"
+    assert "…[truncated for local]" in sent[0]
+    assert len(sent[0]) < len(prompt)

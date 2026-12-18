@@ -2,52 +2,8 @@
 
 import { FormEvent, useEffect, useId, useState } from "react";
 import { useApp } from "@/context/AppContext";
-import {
-  profileLabel,
-  routeLabel,
-  type ProfileChoice,
-  type RouteChoice,
-  type RoutingSettings,
-} from "@/lib/api";
-import {
-  applyRoutingPreset,
-  matchRoutingPreset,
-  type RoutingPresetId,
-} from "@/lib/routingPresets";
-
-const ROUTES: {
-  value: RouteChoice;
-  icon: string;
-  hint: string;
-}[] = [
-  {
-    value: "auto",
-    icon: "hub",
-    hint: "Prefer local. Escalate to cloud when the prompt needs it.",
-  },
-  {
-    value: "ollama",
-    icon: "dns",
-    hint: "Local model only. Nothing leaves this host.",
-  },
-  {
-    value: "cloud",
-    icon: "cloud",
-    hint: "Send every message to the cloud model.",
-  },
-];
-
-const PROFILES: { value: ProfileChoice; hint: string }[] = [
-  { value: "chat", hint: "Clear answers with room to explain." },
-  { value: "code", hint: "Correct, minimal code first." },
-  { value: "concise", hint: "As few words as possible." },
-];
-
-const PRESETS: { id: RoutingPresetId; label: string }[] = [
-  { id: "balanced", label: "Balanced" },
-  { id: "precise", label: "Precise" },
-  { id: "creative", label: "Creative" },
-];
+import type { RoutingSettings } from "@/lib/api";
+import RoutingControls from "./RoutingControls";
 
 function StatusPill({ up, label }: { up: boolean; label: string }) {
   return (
@@ -74,7 +30,6 @@ export default function RoutingDialog() {
   const [busy, setBusy] = useState(false);
   const titleId = useId();
   const descId = useId();
-  const activePreset = matchRoutingPreset(draft);
 
   useEffect(() => {
     if (!routingOpen) return;
@@ -176,143 +131,12 @@ export default function RoutingDialog() {
             </div>
           </section>
 
-          <div className="flex flex-col gap-1">
-            <span className="font-label text-label-sm uppercase text-light-on-surface-variant">
-              Preset
-            </span>
-            <div className="grid grid-cols-3 gap-1">
-              {PRESETS.map((preset) => {
-                const selected = activePreset === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    className={`px-2 py-1.5 rounded-md font-label text-label-sm text-center transition-colors ${
-                      selected
-                        ? "bg-light-primary-soft dark:bg-dark-primary-soft text-light-on-primary-soft dark:text-dark-on-primary-soft"
-                        : "bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-                    }`}
-                    onClick={() =>
-                      setDraft(applyRoutingPreset(draft, preset.id))
-                    }
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <fieldset className="flex flex-col gap-2">
-            <legend className="font-label text-label-md mb-1">
-              Where it runs
-            </legend>
-            <div className="grid grid-cols-1 gap-2">
-              {ROUTES.map((item) => {
-                const selected = draft.route === item.value;
-                return (
-                  <button
-                    key={item.value}
-                    type="button"
-                    onClick={() => setDraft({ ...draft, route: item.value })}
-                    className={`text-left rounded-lg border px-3 py-3 flex gap-3 transition-colors ${
-                      selected
-                        ? "border-light-primary bg-light-primary-soft text-light-on-primary-soft dark:border-dark-primary dark:bg-dark-primary-soft dark:text-dark-on-primary-soft"
-                        : "border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-                    }`}
-                  >
-                    <span
-                      className="material-symbols-outlined text-xl shrink-0"
-                      aria-hidden
-                    >
-                      {item.icon}
-                    </span>
-                    <span>
-                      <span className="font-label text-label-lg block">
-                        {routeLabel(item.value)}
-                      </span>
-                      <span className="font-body text-body-sm opacity-80">
-                        {item.hint}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </fieldset>
-
-          <fieldset className="flex flex-col gap-2">
-            <legend className="font-label text-label-md mb-1">
-              Answer style
-            </legend>
-            <div className="grid grid-cols-3 gap-2">
-              {PROFILES.map((item) => {
-                const selected = draft.profile === item.value;
-                return (
-                  <button
-                    key={item.value}
-                    type="button"
-                    title={item.hint}
-                    onClick={() => setDraft({ ...draft, profile: item.value })}
-                    className={`rounded-full px-3 py-2 font-label text-label-md border transition-colors ${
-                      selected
-                        ? "border-transparent bg-light-primary-container text-light-on-primary-container dark:bg-dark-primary-container dark:text-dark-on-primary-container"
-                        : "border-light-outline-variant text-light-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-                    }`}
-                  >
-                    {profileLabel(item.value)}
-                  </button>
-                );
-              })}
-            </div>
-            <p className="font-body text-body-sm text-light-on-surface-variant">
-              {PROFILES.find((item) => item.value === draft.profile)?.hint}
-            </p>
-          </fieldset>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1 border-t border-light-outline-variant dark:border-dark-outline-variant">
-            <label className="flex flex-col gap-2 pt-3">
-              <div className="flex items-center justify-between">
-                <span className="font-label text-label-md">Temperature</span>
-                <span className="font-code text-code-sm tabular-nums text-light-on-surface-variant">
-                  {draft.temperature.toFixed(1)}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={2}
-                step={0.1}
-                value={draft.temperature}
-                onChange={(e) =>
-                  setDraft({ ...draft, temperature: Number(e.target.value) })
-                }
-                className="w-full accent-light-primary-container"
-              />
-            </label>
-            <label className="flex flex-col gap-2 pt-3">
-              <div className="flex items-center justify-between">
-                <span className="font-label text-label-md">Max tokens</span>
-                <span className="font-code text-code-sm tabular-nums text-light-on-surface-variant">
-                  {draft.max_completion_tokens}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={256}
-                max={8192}
-                step={256}
-                value={draft.max_completion_tokens}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    max_completion_tokens: Number(e.target.value),
-                  })
-                }
-                className="w-full accent-light-primary-container"
-              />
-            </label>
-          </div>
+          <RoutingControls
+            value={draft}
+            busy={busy}
+            layout="dialog"
+            onChange={setDraft}
+          />
 
           {error ? (
             <p

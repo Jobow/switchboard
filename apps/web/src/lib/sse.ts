@@ -1,10 +1,14 @@
+import type { RouteExplain } from "@/components/chat/types";
+
 export type StreamEvent =
   | {
       type: "status";
-      phase: "thinking" | "generating";
+      phase: "routing" | "thinking" | "generating" | "writing";
       route?: string;
       model?: string;
       profile?: string;
+      wait_ms?: number;
+      explain?: RouteExplain;
     }
   | {
       type: "meta";
@@ -13,9 +17,15 @@ export type StreamEvent =
       fallback?: boolean;
       failed_side?: string | null;
       profile?: string;
+      explain?: RouteExplain;
     }
   | { type: "thinking"; text: string }
-  | { type: "token"; text: string }
+  | {
+      type: "token";
+      text: string;
+      prompt_tokens?: number;
+      completion_tokens?: number;
+    }
   | {
       type: "done";
       response: string;
@@ -28,6 +38,7 @@ export type StreamEvent =
       latency_ms: number;
       fallback?: boolean;
       failed_side?: string | null;
+      explain?: RouteExplain;
     }
   | { type: "error"; message: string };
 

@@ -58,6 +58,7 @@ class SwitchboardConfig:
     cloud_timeout_s: int
     status_timeout_s: int
     route_deadline_s: int
+    local_ttft_s: int
     auth_enabled: bool
     api_tokens: tuple[str, ...] = field(repr=False)
     rate_limit_per_minute: int
@@ -276,6 +277,9 @@ def load_config(path: Path | str | None = None) -> SwitchboardConfig:
         ),
         route_deadline_s=_optional_positive_int(
             timeouts, "route_deadline_seconds", "timeouts", 240
+        ),
+        local_ttft_s=_optional_positive_int(
+            timeouts, "local_ttft_seconds", "timeouts", 35
         ),
         auth_enabled=auth_enabled,
         api_tokens=tokens,

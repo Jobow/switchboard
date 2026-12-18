@@ -1,5 +1,37 @@
 {"id": "easy-math", "prompt": "What is 2+2?", "expect_route": "ollama", "max_score": 3}
+{"id": "easy-hello", "prompt": "Say hello in one word.", "expect_route": "ollama", "max_score": 2}
+{"id": "easy-time", "prompt": "What day comes after Monday?", "expect_route": "ollama", "max_score": 2}
+{"id": "product-switchboard", "prompt": "What is Switchboard routing on this host?", "expect_route": "ollama", "max_score": 3}
+{"id": "short-rewrite", "prompt": "Rewrite: the cat sat.", "expect_route": "ollama", "max_score": 2}
 {"id": "compare-cue", "prompt": "Compare these two sorting methods and analyze tradeoffs.", "expect_route": "cloud", "min_score": 4}
 {"id": "code-fence", "prompt": "Please review this:\n```python\nprint(1)\n```", "expect_route": "cloud", "min_score": 4}
 {"id": "implement-step", "prompt": "Implement a parser step by step.", "expect_route": "cloud", "min_score": 4}
-{"id": "long-prompt", "prompt": "Please summarize the following notes for the team meeting agenda and next actions. ", "expect_route": "ollama", "max_score": 3}
+{"id": "prove-analyze", "prompt": "Prove and analyze why binary search is O(log n).", "expect_route": "cloud", "min_score": 4}
+{"id": "long-prompt-soft", "prompt": "Please summarize the following notes for the team meeting agenda and next actions. Keep it short.", "expect_route": "ollama", "max_score": 3}
+{"id": "long-prompt-hard", "prompt": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "expect_route": "cloud", "min_score": 4}
+{"id": "code-no-fence", "prompt": "Fix this Python function that returns None by mistake: def add(a, b): a + b", "expect_route": "ollama", "max_score": 3}
+{"id": "history-heavy", "prompt": "What is 2+2?", "expect_route": "ollama", "message_count": 6, "max_score": 4}
+{"id": "attachment-code", "prompt": "Please review the attached files.\n\nAttached context:\n--- main.py ---\n```python\ndef main():\n    print(1)\n```", "expect_route": "cloud", "min_score": 4}
+{"id": "step-by-step-math", "prompt": "Solve 17*19 step by step.", "expect_route": "ollama", "max_score": 3}
+{"id": "compare-only", "prompt": "Compare tea and coffee briefly.", "expect_route": "ollama", "max_score": 3}
+{"id": "analyze-only", "prompt": "Analyze this sentence for tone: I guess that is fine.", "expect_route": "ollama", "max_score": 3}
+{"id": "implement-only", "prompt": "Implement a debounce helper in TypeScript.", "expect_route": "ollama", "max_score": 3}
+{"id": "multi-cue-soft", "prompt": "Compare options and analyze which is safer for a laptop GPU host.", "expect_route": "cloud", "min_score": 4}
+{"id": "medium-length", "prompt": "Write a short paragraph about why local LLMs help with privacy on a team laptop host without needing cloud for every rewrite.", "expect_route": "ollama", "max_score": 3}
+{"id": "json-small", "prompt": "Format as JSON: name Job, role engineer", "expect_route": "ollama", "max_score": 2}
+{"id": "multi-cue", "prompt": "Compare and analyze these approaches, then implement the better one step by step.", "expect_route": "cloud", "min_score": 4}
+{"id": "fence-js", "prompt": "Review:\n```js\nconst x = 1\n```", "expect_route": "cloud", "min_score": 4}
+{"id": "emptyish", "prompt": "ok", "expect_route": "ollama", "max_score": 1}
+{"id": "thanks", "prompt": "Thanks!", "expect_route": "ollama", "max_score": 1}
+{"id": "define-term", "prompt": "Define TTFT in one sentence.", "expect_route": "ollama", "max_score": 2}
+{"id": "list-three", "prompt": "List three fruits.", "expect_route": "ollama", "max_score": 2}
+{"id": "capitalize", "prompt": "Capitalize: hello world", "expect_route": "ollama", "max_score": 1}
+{"id": "translate-hi", "prompt": "Translate hello to Spanish.", "expect_route": "ollama", "max_score": 2}
+{"id": "bug-report-short", "prompt": "The button does nothing when clicked. Ideas?", "expect_route": "ollama", "max_score": 3}
+{"id": "deep-compare", "prompt": "Compare Redis and Memcached and analyze consistency tradeoffs for session caches.", "expect_route": "cloud", "min_score": 4}
+{"id": "prove-only", "prompt": "Prove that the sum of 1..n is n(n+1)/2.", "expect_route": "ollama", "max_score": 3}
+{"id": "prove-and-compare", "prompt": "Prove and compare closed forms for triangular numbers step by step.", "expect_route": "cloud", "min_score": 4}
+{"id": "history-medium", "prompt": "Remind me what we decided.", "message_count": 3, "expect_route": "ollama", "max_score": 3}
+{"id": "attached-plain", "prompt": "Summarize this.\n\nAttached context:\n--- notes.txt ---\nShip the UI polish tomorrow.", "expect_route": "ollama", "max_score": 3}
+{"id": "code-review-long", "prompt": "Please review this carefully:\n```python\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\nx = 1\n```", "expect_route": "cloud", "min_score": 4}
+{"id": "concise-local", "prompt": "Yes or no: is water wet?", "expect_route": "ollama", "max_score": 1}

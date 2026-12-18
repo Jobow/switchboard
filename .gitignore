@@ -23,7 +23,12 @@ data/checkpoints/
 data/checkpoints_gguf/
 data/datasets/
 data/app.sqlite
+data/*.sqlite
 data/audit/
+.cursor/
+apps/web/test-results/
+apps/web/playwright-report/
+apps/web/blob-report/
 !data/checkpoints/.gitkeep
 !data/datasets/.gitkeep
 !data/runs/.gitkeep

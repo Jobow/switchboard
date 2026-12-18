@@ -3,6 +3,7 @@ import { DEFAULT_ROUTING, type RoutingSettings } from "@/lib/api";
 import {
   applyRoutingPreset,
   matchRoutingPreset,
+  PROFILE_TOKEN_CAPS,
   resetRoutingSampling,
   ROUTING_PRESETS,
 } from "@/lib/routingPresets";
@@ -22,6 +23,7 @@ describe("applyRoutingPreset", () => {
     expect(next.max_completion_tokens).toBe(
       ROUTING_PRESETS.precise.max_completion_tokens,
     );
+    expect(next.max_completion_tokens).toBe(PROFILE_TOKEN_CAPS.code);
   });
 
   it("applies creative sampling without changing route", () => {
@@ -32,27 +34,27 @@ describe("applyRoutingPreset", () => {
     expect(next.route).toBe("cloud");
     expect(next.profile).toBe("chat");
     expect(next.temperature).toBe(0.8);
-    expect(next.max_completion_tokens).toBe(2048);
+    expect(next.max_completion_tokens).toBe(PROFILE_TOKEN_CAPS.chat);
   });
 
-  it("applies balanced preset", () => {
+  it("applies balanced preset with GPU-safe tokens", () => {
     const next = applyRoutingPreset(base, "balanced");
     expect(next.temperature).toBe(0.4);
-    expect(next.max_completion_tokens).toBe(2048);
+    expect(next.max_completion_tokens).toBe(PROFILE_TOKEN_CAPS.chat);
   });
 });
 
 describe("matchRoutingPreset", () => {
   it("returns the matching preset id", () => {
-    expect(
-      matchRoutingPreset(applyRoutingPreset(base, "precise")),
-    ).toBe("precise");
-    expect(
-      matchRoutingPreset(applyRoutingPreset(base, "creative")),
-    ).toBe("creative");
-    expect(
-      matchRoutingPreset(applyRoutingPreset(base, "balanced")),
-    ).toBe("balanced");
+    expect(matchRoutingPreset(applyRoutingPreset(base, "precise"))).toBe(
+      "precise",
+    );
+    expect(matchRoutingPreset(applyRoutingPreset(base, "creative"))).toBe(
+      "creative",
+    );
+    expect(matchRoutingPreset(applyRoutingPreset(base, "balanced"))).toBe(
+      "balanced",
+    );
   });
 
   it("returns null when sampling is custom", () => {
@@ -60,7 +62,7 @@ describe("matchRoutingPreset", () => {
       matchRoutingPreset({
         ...base,
         temperature: 0.55,
-        max_completion_tokens: 1024,
+        max_completion_tokens: 96,
       }),
     ).toBeNull();
   });
@@ -72,13 +74,11 @@ describe("resetRoutingSampling", () => {
       route: "ollama",
       profile: "concise",
       temperature: 0.9,
-      max_completion_tokens: 4096,
+      max_completion_tokens: 512,
     });
     expect(next.route).toBe("ollama");
     expect(next.profile).toBe("concise");
     expect(next.temperature).toBe(DEFAULT_ROUTING.temperature);
-    expect(next.max_completion_tokens).toBe(
-      DEFAULT_ROUTING.max_completion_tokens,
-    );
+    expect(next.max_completion_tokens).toBe(PROFILE_TOKEN_CAPS.concise);
   });
 });

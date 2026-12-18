@@ -1,5 +1,5 @@
 export const ATTACH_ACCEPT =
-  ".txt,.md,.markdown,.json,.csv,.py,.ts,.tsx,.js,.jsx,.css,.html,.toml,.yml,.yaml,.sql,.rs,.go,.java,.xml,.log";
+  ".txt,.md,.markdown,.json,.csv,.py,.ts,.tsx,.js,.jsx,.css,.html,.toml,.yml,.yaml,.sql,.rs,.go,.java,.xml,.log,.pdf";
 
 export const ATTACH_MAX_BYTES = 512 * 1024;
 
@@ -25,6 +25,7 @@ const CODE_SUFFIXES = new Set([
   "log",
   "csv",
   "txt",
+  "pdf",
 ]);
 
 export function fileExtension(filename: string): string {
@@ -54,6 +55,7 @@ export function attachmentIcon(filename: string): string {
   }
   if (ext === "csv" || ext === "sql") return "table_chart";
   if (ext === "html" || ext === "css" || ext === "xml") return "web";
+  if (ext === "pdf") return "picture_as_pdf";
   return "attach_file";
 }
 

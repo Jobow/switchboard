@@ -12,17 +12,9 @@ const nextConfig: NextConfig = {
     "10.*.*.*",
     "172.*.*.*",
   ],
-  async rewrites() {
-    const api =
-      process.env.SWITCHBOARD_API_PROXY?.replace(/\/$/, "") ||
-      "http://127.0.0.1:8080";
-    return [
-      {
-        source: "/api/switchboard/:path*",
-        destination: `${api}/:path*`,
-      },
-    ];
-  },
+  // Prefer the App Router proxy at app/api/switchboard/[...path]/route.ts so
+  // SSE (/route/stream) flushes incremental events. Rewrites buffer streams and
+  // make the UI look hung on "Routing…" during local prompt eval.
 };
 
 export default nextConfig;

@@ -27,12 +27,12 @@ Validated on modest laptop GPUs (e.g. 4 GB VRAM) with a small Qwen GGUF for resp
 
 | Area | What you get |
 | --- | --- |
-| **Routing** | `auto` policy or forced **Local** / **Cloud**; local↔cloud fallback; wall-clock route deadline |
+| **Routing** | `auto` policy with score/reasons explainability, or forced **Local** / **Cloud**; local↔cloud fallback; wall-clock route deadline |
 | **Profiles** | `chat` / `code` / `concise` — system prompt, temperature, token caps |
 | **Streaming** | SSE phases (`status`, `thinking`, `token`, `done`) with Time / Tokens in the UI |
 | **CLI** | `switchboard` / `sb` — `doctor`, `once`, `batch`, `chat`, `serve`, `local stop`, `models register` |
 | **API** | `POST /route`, SSE `/route/stream`, `/status`, `/metrics`, threads, attachments |
-| **UI** | Register/login, multi-turn streaming, attachments, routing controls, usage page |
+| **UI** | Register/login, multi-turn streaming, attachments (text/code/PDF), routing controls with explain chip, force-cloud, usage mix bars |
 | **Team safety** | Bearer tokens and/or session cookies, rate limit, audit logs (prompts off by default), secret redaction |
 | **Unsloth path** | Separate venv, serve on `:8008`, GGUF export → register with Ollama |
 | **Evals** | Offline golden routes in `evals/golden_routes.jsonl` |
@@ -159,6 +159,7 @@ Teammates open `http://<host-ip>:3000`. Share a bearer token from `SWITCHBOARD_A
 ```powershell
 .\.venv\Scripts\python.exe -m pytest
 cd apps\web; npm test
+cd apps\web; npm run test:e2e:install; npm run test:e2e
 ```
 
 ---

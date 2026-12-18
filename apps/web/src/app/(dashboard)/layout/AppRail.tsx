@@ -1,0 +1,170 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useTheme } from "next-themes";
+import { useApp } from "@/context/AppContext";
+import { isOpsRole } from "@/lib/api";
+import { cn } from "@/lib/utils";
+
+type RailItemProps = {
+  href?: string;
+  label: string;
+  icon: string;
+  active?: boolean;
+  onClick?: () => void;
+  tone?: "default" | "brand";
+};
+
+function RailItem({
+  href,
+  label,
+  icon,
+  active,
+  onClick,
+  tone = "default",
+}: RailItemProps) {
+  const className = cn(
+    "group relative flex flex-col items-center justify-center gap-1 w-14 h-14 rounded-2xl transition-all duration-200",
+    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40",
+    active
+      ? "bg-white/15 text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.12)]"
+      : "text-white/65 hover:text-white hover:bg-white/10",
+    tone === "brand" && "bg-white/10 text-white",
+  );
+
+  const body = (
+    <>
+      <span className="material-symbols-outlined text-[22px]" aria-hidden>
+        {icon}
+      </span>
+      <span className="font-label text-[10px] tracking-wide uppercase opacity-90">
+        {label}
+      </span>
+      <span className="pointer-events-none absolute left-full ml-3 px-2 py-1 rounded-md bg-brand-navy text-on-brand-navy font-label text-label-sm opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150 whitespace-nowrap z-50 shadow-lg border border-white/10">
+        {label}
+      </span>
+    </>
+  );
+
+  if (href) {
+    return (
+      <Link href={href} aria-label={label} aria-current={active ? "page" : undefined} className={className}>
+        {body}
+      </Link>
+    );
+  }
+
+  return (
+    <button type="button" aria-label={label} onClick={onClick} className={className}>
+      {body}
+    </button>
+  );
+}
+
+export default function AppRail() {
+  const pathname = usePathname();
+  const { theme, setTheme } = useTheme();
+  const {
+    statusLabel,
+    user,
+    status,
+    setSettingsOpen,
+    setRoutingOpen,
+    setParamsPanelOpen,
+  } = useApp();
+
+  const onChat = pathname === "/";
+  const onUsage = pathname.startsWith("/usage");
+  const showAdmin = isOpsRole(user?.role);
+  const healthBad =
+    statusLabel === "unreachable" ||
+    statusLabel === "down" ||
+    statusLabel === "signed out";
+
+  function openRouting() {
+    if (onChat) {
+      setParamsPanelOpen(true);
+      return;
+    }
+    setRoutingOpen(true);
+  }
+
+  return (
+    <aside
+      aria-label="Primary"
+      className="sb-rail relative z-30 flex flex-col items-center justify-between shrink-0 w-[4.5rem] py-4 bg-brand-navy text-on-brand-navy"
+    >
+      <div className="flex flex-col items-center gap-3">
+        <Link
+          href="/"
+          aria-label="Switchboard home"
+          className="flex flex-col items-center gap-1.5 mb-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-2xl"
+        >
+          <span className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-white/15 font-headline text-lg ring-1 ring-white/20">
+            S
+          </span>
+          <span
+            className={cn(
+              "w-1.5 h-1.5 rounded-full",
+              healthBad ? "bg-warning" : "bg-success",
+            )}
+            title={statusLabel}
+            aria-hidden
+          />
+        </Link>
+
+        <nav className="flex flex-col items-center gap-1.5" aria-label="Workspace">
+          <RailItem href="/" label="Chat" icon="chat_bubble" active={onChat} />
+          <RailItem
+            href="/usage"
+            label="Usage"
+            icon="monitoring"
+            active={onUsage}
+          />
+          <RailItem
+            label="Route"
+            icon="alt_route"
+            onClick={openRouting}
+          />
+          {showAdmin ? (
+            <RailItem
+              href="/admin"
+              label="Admin"
+              icon="admin_panel_settings"
+              active={pathname.startsWith("/admin")}
+            />
+          ) : null}
+        </nav>
+      </div>
+
+      <div className="flex flex-col items-center gap-1.5">
+        <RailItem
+          label={theme === "dark" ? "Light" : "Dark"}
+          icon={theme === "dark" ? "light_mode" : "dark_mode"}
+          onClick={() =>
+            setTheme((prev) => (prev === "light" ? "dark" : "light"))
+          }
+        />
+        <button
+          type="button"
+          aria-label="Account"
+          title={user?.username || "Account"}
+          onClick={() => setSettingsOpen(true)}
+          className="mt-1 flex flex-col items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-2xl"
+        >
+          <span className="inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-white/15 font-label text-label-md ring-1 ring-white/15">
+            {(user?.username || "?").slice(0, 1).toUpperCase()}
+          </span>
+          <span className="font-label text-[10px] uppercase tracking-wide text-white/60 max-w-[3.5rem] truncate">
+            {user?.username}
+          </span>
+        </button>
+        <p className="sr-only">
+          Status {statusLabel}. Local {status?.ollama.up ? "up" : "down"}. Cloud{" "}
+          {status?.cloud.up ? "up" : "down"}.
+        </p>
+      </div>
+    </aside>
+  );
+}

@@ -6,6 +6,9 @@ from switchboard.system_prompt import SYSTEM_PROMPT
 
 MAX_HISTORY_MESSAGES = 20
 ALLOWED_ROLES = frozenset({"system", "user", "assistant"})
+ATTACHMENT_CONTEXT_MARKER = "Attached context:"
+# Keep local prompt-eval snappy; cloud still gets the full stored excerpt.
+LOCAL_ATTACHMENT_EXCERPT_CHARS = 1400
 
 
 def normalize_messages(
@@ -52,3 +55,25 @@ def last_user_text(messages: list[dict[str, str]]) -> str:
         if item.get("role") == "user" and str(item.get("content", "")).strip():
             return str(item["content"])
     return ""
+
+
+def truncate_attachment_excerpts(
+    messages: list[dict[str, str]],
+    max_excerpt_chars: int = LOCAL_ATTACHMENT_EXCERPT_CHARS,
+) -> list[dict[str, str]]:
+    """Return a copy with Attached context bodies capped for local models."""
+    if max_excerpt_chars < 1:
+        return [dict(item) for item in messages]
+    out: list[dict[str, str]] = []
+    for item in messages:
+        role = str(item.get("role", ""))
+        content = str(item.get("content", ""))
+        if role != "user" or ATTACHMENT_CONTEXT_MARKER not in content:
+            out.append({"role": role, "content": content})
+            continue
+        head, marker, rest = content.partition(ATTACHMENT_CONTEXT_MARKER)
+        body = rest
+        if len(body) > max_excerpt_chars:
+            body = f"{body[:max_excerpt_chars]}\n…[truncated for local]"
+        out.append({"role": role, "content": f"{head}{marker}{body}"})
+    return out
