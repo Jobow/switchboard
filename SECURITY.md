@@ -24,6 +24,10 @@ You should get an acknowledgement within a few days. Please give time to patch b
 Switchboard is designed for **trusted private-network / lab** use, not as a hardened internet-facing SaaS.
 
 - Keep `[auth].enabled = true` and set strong `SWITCHBOARD_API_TOKENS`.
+- Public UI registration is disabled (`POST /auth/register` returns `403`). Admins create accounts and assign roles. Operators can read Admin; only admins mutate users, routing, and host. Bearer tokens stay operator-scoped.
+- Members see only their own `/metrics`. The last active admin cannot be disabled or demoted. Admins can reset passwords and revoke a user’s sessions.
+- `GET /admin/audit` returns recent events without prompt text unless `[audit] log_prompts` is on.
+- Treat `SWITCHBOARD_BOOTSTRAP_ADMIN` as a one-time secret: set it only until the first admin exists, then rotate that password and remove the variable from `.env`.
 - Prefer HTTPS termination or VPN if the UI/API leave a private network.
 - Leave `[audit] log_prompts = false` unless you accept prompt retention risk.
 - Do not commit `.env`; rotate tokens and DB passwords if they leak.

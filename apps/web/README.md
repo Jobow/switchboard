@@ -6,11 +6,12 @@ The UI proxies `/api/switchboard/*` to the FastAPI router (default `http://127.0
 
 ## What it covers
 
-- Sign-in / register (MariaDB-backed sessions)
+- Sign-in only (MariaDB-backed sessions). Public signup is closed; an admin creates accounts.
 - Multi-turn chat with SSE streaming (`status` → `thinking` → `token` → `done`)
 - **Local** and **Cloud** route labels, routing controls, and model parameters
 - Attachments (drag/drop + clipboard) and Time / Tokens footers
-- Usage dashboard at `/usage`
+- Usage dashboard at `/usage` — members see only their own traffic; operators and admins see host totals
+- Host admin at `/admin` for `admin` / `operator` (users, routing, host, usage, audit). Operators view; admins mutate, reset passwords, and revoke sessions.
 
 ## Setup
 

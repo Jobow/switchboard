@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import ResponseCard from "@/components/shared/ResponseCard";
+import BrandMark from "@/components/shared/BrandMark";
 import { apiFetch, profileLabel, routeLabel } from "@/lib/api";
 import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
@@ -422,8 +423,8 @@ export default function ChatApp() {
             {messages.length === 0 ? (
               <div className="flex-1 flex flex-col items-center justify-center text-center max-w-xl mx-auto py-10 gap-6 sb-fade-in">
                 <div className="flex flex-col items-center gap-3">
-                  <span className="inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-navy text-on-brand-navy font-headline text-xl shadow-lg">
-                    S
+                  <span className="inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-navy text-on-brand-navy shadow-lg ring-1 ring-white/10">
+                    <BrandMark tone="on-brand" decorative className="h-9 w-9" />
                   </span>
                   <h2 className="font-headline text-display-md text-light-on-surface dark:text-dark-on-surface tracking-tight">
                     Switchboard
@@ -438,13 +439,21 @@ export default function ChatApp() {
                     <button
                       key={chip.title}
                       type="button"
-                      className="text-left p-4 rounded-2xl bg-light-surface/75 dark:bg-dark-surface/60 border border-light-outline-variant/60 dark:border-dark-outline-variant/60 hover:border-light-primary/50 dark:hover:border-dark-primary/50 hover:shadow-md transition-all duration-200"
+                      className="group text-left p-4 rounded-2xl bg-light-surface/85 dark:bg-dark-surface/65 border border-light-outline-variant/60 dark:border-dark-outline-variant/60 hover:border-light-primary/50 dark:hover:border-dark-primary/50 hover:shadow-md transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary/50"
                       onClick={() => void sendText(chip.prompt)}
                     >
-                      <span className="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface block">
-                        {chip.title}
-                      </span>
-                      <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">
+                          {chip.title}
+                        </span>
+                        <span
+                          className="material-symbols-outlined text-base text-light-on-surface-variant opacity-60 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all"
+                          aria-hidden
+                        >
+                          arrow_forward
+                        </span>
+                      </div>
+                      <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant block mt-0.5">
                         {chip.subtitle}
                       </span>
                     </button>
@@ -582,6 +591,12 @@ export default function ChatApp() {
                 onChange={(e) => setRenameTitle(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Escape") setRenameId(null);
+                  if (e.key === "Enter" && renameId && renameTitle.trim()) {
+                    e.preventDefault();
+                    void renameThread(renameId, renameTitle).then(() =>
+                      setRenameId(null),
+                    );
+                  }
                 }}
               />
             </div>

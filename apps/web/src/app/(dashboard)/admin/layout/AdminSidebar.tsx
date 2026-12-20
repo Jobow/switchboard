@@ -15,21 +15,21 @@ export default function AdminSidebar({ onNavigate }: AdminSidebarProps) {
   const pathname = usePathname();
 
   return (
-    <div className="flex h-full flex-col bg-background shadow-boxShadow">
-      <div className="px-5 py-5 border-b border-ld">
+    <div className="flex h-full flex-col bg-background">
+      <div className="px-5 py-4 border-b border-border">
         <FullLogo />
-        <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-darklink">
+        <p className="mt-1.5 text-[11px] font-semibold uppercase tracking-wider text-darklink">
           Host admin
         </p>
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-4 py-5" aria-label="Admin">
+      <nav className="flex-1 overflow-y-auto px-3.5 py-5" aria-label="Admin">
         {ADMIN_NAV.map((section) => (
-          <div key={section.heading} className="mb-5">
-            <p className="mb-2 px-3 text-xs font-bold uppercase leading-5 tracking-wide text-charcoal dark:text-darklink">
+          <div key={section.heading} className="mb-6 last:mb-0">
+            <p className="mb-2 px-3 text-[11px] font-semibold uppercase leading-5 tracking-wider text-darklink">
               {section.heading}
             </p>
-            <ul className="flex flex-col gap-0.5">
+            <ul className="flex flex-col gap-1">
               {section.items.map((item) => {
                 const active = isAdminNavActive(pathname, item);
                 return (
@@ -39,13 +39,18 @@ export default function AdminSidebar({ onNavigate }: AdminSidebarProps) {
                       onClick={onNavigate}
                       aria-current={active ? "page" : undefined}
                       className={cn(
-                        "flex items-center gap-3 rounded-3xl px-3 py-2.5 text-sm transition-colors",
+                        "flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
                         active
-                          ? "bg-lightprimary text-primary font-medium"
-                          : "text-link dark:text-darklink hover:bg-lightprimary hover:text-primary",
+                          ? "bg-lightprimary text-primary font-semibold shadow-2xs ring-1 ring-primary/15"
+                          : "text-link dark:text-darklink hover:bg-muted/60 hover:text-dark dark:hover:text-white",
                       )}
                     >
-                      <Icon icon={item.icon} height={20} width={20} />
+                      <Icon
+                        icon={item.icon}
+                        height={19}
+                        width={19}
+                        className={active ? "text-primary" : "opacity-75"}
+                      />
                       <span className="truncate">{item.name}</span>
                     </Link>
                   </li>

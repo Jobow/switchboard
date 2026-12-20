@@ -40,6 +40,8 @@ class AccountUser:
     username: str
     role: str = "user"
     is_active: bool = True
+    created_at: str = ""
+    last_login_at: str | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -47,6 +49,8 @@ class AccountUser:
             "username": self.username,
             "role": self.role,
             "is_active": self.is_active,
+            "created_at": self.created_at,
+            "last_login_at": self.last_login_at,
         }
 
 
@@ -93,6 +97,8 @@ class _UserRec:
     role: str = "user"
     is_active: bool = True
     created_by: str | None = None
+    created_at: str = ""
+    last_login_at: str | None = None
 
 
 @dataclass
@@ -138,6 +144,7 @@ class TeamDirectory:
             role=role_name,
             is_active=True,
             created_by=created_by,
+            created_at=_iso(_now()),
         )
         self._by_name[key] = user_id
         token = self._open_session(user_id) if open_session else None
@@ -158,6 +165,7 @@ class TeamDirectory:
             raise CredentialError("username or password is incorrect")
         if not rec.is_active:
             raise CredentialError("account is disabled")
+        rec.last_login_at = _iso(_now())
         token = self._open_session(rec.id)
         return self._account(rec), token
 
@@ -193,10 +201,15 @@ class TeamDirectory:
         password: str | None = None,
     ) -> AccountUser:
         rec = self._require_user(user_id)
-        if role is not None:
-            rec.role = normalize_role(role)
-        if is_active is not None:
-            rec.is_active = bool(is_active)
+        next_role = normalize_role(role) if role is not None else rec.role
+        next_active = rec.is_active if is_active is None else bool(is_active)
+        losing_admin = rec.role == "admin" and rec.is_active and (
+            (not next_active) or next_role != "admin"
+        )
+        if losing_admin and self.count_admins() <= 1:
+            raise CredentialError("cannot disable or demote the last active admin")
+        rec.role = next_role
+        rec.is_active = next_active
         if password is not None:
             rec.password_hash = hash_password(validate_password(password))
         return self._account(rec)
@@ -205,6 +218,23 @@ class TeamDirectory:
         return sum(
             1 for rec in self._users.values() if rec.role == "admin" and rec.is_active
         )
+
+    def list_sessions(self, user_id: str) -> list[dict[str, str]]:
+        self._require_user(user_id)
+        now = _now()
+        rows: list[dict[str, str]] = []
+        for rec in self._sessions.values():
+            if rec.user_id != user_id or rec.expires_at <= now:
+                continue
+            rows.append({"expires_at": _iso(rec.expires_at)})
+        return rows
+
+    def revoke_user_sessions(self, user_id: str) -> int:
+        self._require_user(user_id)
+        stale = [key for key, rec in self._sessions.items() if rec.user_id == user_id]
+        for key in stale:
+            self._sessions.pop(key, None)
+        return len(stale)
 
     def logout(self, token: str) -> None:
         if token:
@@ -349,6 +379,8 @@ class TeamDirectory:
             username=rec.username,
             role=rec.role,
             is_active=rec.is_active,
+            created_at=rec.created_at,
+            last_login_at=rec.last_login_at,
         )
 
     def _open_session(self, user_id: str) -> str:

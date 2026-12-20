@@ -11,6 +11,23 @@ export type AccountUser = {
   username: string;
   role?: UserRole | string;
   is_active?: boolean;
+  created_at?: string;
+  last_login_at?: string | null;
+  session_count?: number;
+};
+
+export type { UserUsageRow } from "@/components/chat/types";
+
+export type AuditRow = {
+  logged_at?: string;
+  event?: string;
+  username?: string;
+  user_id?: string;
+  route?: string;
+  model?: string;
+  success?: boolean;
+  latency_ms?: number;
+  error?: string;
 };
 
 export function isOpsRole(role: string | undefined): boolean {

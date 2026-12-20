@@ -1,8 +1,8 @@
 "use client";
 
-import Image from "next/image";
+import type { ReactNode } from "react";
 import Link from "next/link";
-import CardBox from "@/components/shared/CardBox";
+import { Icon } from "@iconify/react";
 
 type Crumb = {
   to?: string;
@@ -11,62 +11,71 @@ type Crumb = {
 
 interface BreadcrumbCompProps {
   title: string;
+  subtitle?: string;
   items?: Crumb[];
+  actions?: ReactNode;
 }
 
-export default function BreadcrumbComp({ title, items = [] }: BreadcrumbCompProps) {
+export default function BreadcrumbComp({
+  title,
+  subtitle,
+  items = [],
+  actions,
+}: BreadcrumbCompProps) {
   const crumbs =
     items.length > 0
       ? items
-      : [{ to: "/", title: "Home" }, { title }];
+      : [{ to: "/admin", title: "Admin" }, { title }];
 
   return (
-    <CardBox className="mb-6 py-4 bg-lightinfo dark:bg-darkinfo overflow-hidden rounded-3xl border-none !shadow-none dark:!shadow-none">
-      <div className="items-center grid grid-cols-12 gap-6">
-        <div className="col-span-10">
-          <h4 className="font-semibold text-xl text-customdark mb-3">{title}</h4>
-          <ol
-            className="flex items-center whitespace-nowrap"
-            aria-label="Breadcrumb"
-          >
-            {crumbs.map((item, index) => {
-              const isLast = index === crumbs.length - 1;
-              return (
-                <li key={`${item.title}-${index}`} className="flex items-center">
-                  {index > 0 ? (
-                    <div className="p-0.5 rounded-full bg-dark dark:bg-darklink mx-2.5 flex items-center" />
-                  ) : null}
-                  {item.to && !isLast ? (
-                    <Link
-                      className="opacity-80 text-sm text-charcoal leading-none hover:text-primary"
-                      href={item.to}
-                    >
-                      {item.title}
-                    </Link>
-                  ) : (
-                    <span
-                      className="flex items-center text-sm text-charcoal leading-none"
-                      aria-current={isLast ? "page" : undefined}
-                    >
-                      {item.title}
-                    </span>
-                  )}
-                </li>
-              );
-            })}
-          </ol>
-        </div>
-        <div className="col-span-2 flex justify-center -mb-10">
-          <Image
-            src="/images/breadcrumb/ChatBc.png"
-            alt=""
-            className="md:-mb-[31px] -mb-4"
-            width={140}
-            height={150}
-            priority={false}
-          />
-        </div>
+    <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-border/80 pb-5">
+      <div className="min-w-0">
+        <ol
+          className="mb-1.5 flex items-center flex-wrap gap-1 text-xs text-darklink"
+          aria-label="Breadcrumb"
+        >
+          {crumbs.map((item, index) => {
+            const isLast = index === crumbs.length - 1;
+            return (
+              <li key={`${item.title}-${index}`} className="flex items-center gap-1">
+                {index > 0 ? (
+                  <Icon
+                    icon="solar:alt-arrow-right-linear"
+                    height={13}
+                    width={13}
+                    className="opacity-60"
+                    aria-hidden
+                  />
+                ) : null}
+                {item.to && !isLast ? (
+                  <Link
+                    className="hover:text-primary transition-colors"
+                    href={item.to}
+                  >
+                    {item.title}
+                  </Link>
+                ) : (
+                  <span
+                    className={isLast ? "font-medium text-dark dark:text-white" : ""}
+                    aria-current={isLast ? "page" : undefined}
+                  >
+                    {item.title}
+                  </span>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+        <h1 className="text-2xl font-semibold tracking-tight text-dark dark:text-white">
+          {title}
+        </h1>
+        {subtitle ? (
+          <p className="mt-1 text-sm text-darklink max-w-2xl">{subtitle}</p>
+        ) : null}
       </div>
-    </CardBox>
+      {actions ? (
+        <div className="flex flex-wrap items-center gap-2">{actions}</div>
+      ) : null}
+    </div>
   );
 }

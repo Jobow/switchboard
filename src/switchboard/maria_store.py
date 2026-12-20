@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS users (
     role VARCHAR(16) NOT NULL DEFAULT 'user',
     is_active TINYINT(1) NOT NULL DEFAULT 1,
     created_by VARCHAR(36) NULL,
-    created_at VARCHAR(40) NOT NULL
+    created_at VARCHAR(40) NOT NULL,
+    last_login_at VARCHAR(40) NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -96,6 +97,7 @@ _MIGRATIONS = (
     "ALTER TABLE users ADD COLUMN role VARCHAR(16) NOT NULL DEFAULT 'user'",
     "ALTER TABLE users ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1",
     "ALTER TABLE users ADD COLUMN created_by VARCHAR(36) NULL",
+    "ALTER TABLE users ADD COLUMN last_login_at VARCHAR(40) NULL",
 )
 
 
@@ -214,7 +216,11 @@ class MariaDirectory:
         token = self._open_session(user_id) if open_session else None
         return (
             AccountUser(
-                id=user_id, username=clean, role=role_name, is_active=True
+                id=user_id,
+                username=clean,
+                role=role_name,
+                is_active=True,
+                created_at=now,
             ),
             token,
         )
@@ -230,8 +236,8 @@ class MariaDirectory:
         clean = username.strip()
         with self._lock, self._db() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT id, username, password_hash, role, is_active FROM users "
-                "WHERE username_key = %s",
+                "SELECT id, username, password_hash, role, is_active, created_at, "
+                "last_login_at FROM users WHERE username_key = %s",
                 (clean.lower(),),
             )
             row = cur.fetchone()
@@ -239,6 +245,12 @@ class MariaDirectory:
             raise CredentialError("username or password is incorrect")
         if not int(row.get("is_active", 1)):
             raise CredentialError("account is disabled")
+        stamped = _iso()
+        with self._lock, self._db() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE users SET last_login_at=%s WHERE id=%s",
+                (stamped, row["id"]),
+            )
         token = self._open_session(row["id"])
         return (
             AccountUser(
@@ -246,6 +258,8 @@ class MariaDirectory:
                 username=row["username"],
                 role=str(row.get("role") or "user"),
                 is_active=bool(int(row.get("is_active", 1))),
+                created_at=str(row.get("created_at") or ""),
+                last_login_at=stamped,
             ),
             token,
         )
@@ -256,7 +270,8 @@ class MariaDirectory:
         token_hash = hash_session_token(token)
         with self._lock, self._db() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT s.user_id, s.expires_at, u.username, u.role, u.is_active "
+                "SELECT s.user_id, s.expires_at, u.username, u.role, u.is_active, "
+                "u.created_at, u.last_login_at "
                 "FROM sessions s JOIN users u ON u.id = s.user_id "
                 "WHERE s.token_hash = %s",
                 (token_hash,),
@@ -269,44 +284,47 @@ class MariaDirectory:
                 return None
             if not int(row.get("is_active", 1)):
                 return None
+        last = row.get("last_login_at")
         return AccountUser(
             id=row["user_id"],
             username=row["username"],
             role=str(row.get("role") or "user"),
             is_active=True,
+            created_at=str(row.get("created_at") or ""),
+            last_login_at=str(last) if last else None,
         )
 
     def get_user(self, user_id: str) -> AccountUser | None:
         with self._lock, self._db() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT id, username, role, is_active FROM users WHERE id = %s",
+                "SELECT id, username, role, is_active, created_at, last_login_at "
+                "FROM users WHERE id = %s",
                 (user_id,),
             )
             row = cur.fetchone()
         if row is None:
             return None
+        return self._account_from_row(row)
+
+    def list_users(self) -> list[AccountUser]:
+        with self._lock, self._db() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, username, role, is_active, created_at, last_login_at "
+                "FROM users ORDER BY username_key"
+            )
+            rows = cur.fetchall()
+        return [self._account_from_row(row) for row in rows]
+
+    def _account_from_row(self, row: dict[str, Any]) -> AccountUser:
+        last = row.get("last_login_at")
         return AccountUser(
             id=row["id"],
             username=row["username"],
             role=str(row.get("role") or "user"),
             is_active=bool(int(row.get("is_active", 1))),
+            created_at=str(row.get("created_at") or ""),
+            last_login_at=str(last) if last else None,
         )
-
-    def list_users(self) -> list[AccountUser]:
-        with self._lock, self._db() as conn, conn.cursor() as cur:
-            cur.execute(
-                "SELECT id, username, role, is_active FROM users ORDER BY username_key"
-            )
-            rows = cur.fetchall()
-        return [
-            AccountUser(
-                id=row["id"],
-                username=row["username"],
-                role=str(row.get("role") or "user"),
-                is_active=bool(int(row.get("is_active", 1))),
-            )
-            for row in rows
-        ]
 
     def update_user(
         self,
@@ -327,23 +345,45 @@ class MariaDirectory:
         if password is not None:
             fields.append("password_hash=%s")
             values.append(hash_password(validate_password(password)))
-        if not fields:
-            user = self.get_user(user_id)
-            if user is None:
-                raise CredentialError("unknown user")
-            return user
-        values.append(user_id)
         with self._lock, self._db() as conn, conn.cursor() as cur:
             cur.execute(
-                f"UPDATE users SET {', '.join(fields)} WHERE id=%s",
-                tuple(values),
+                "SELECT role, is_active FROM users WHERE id=%s",
+                (user_id,),
             )
-            if cur.rowcount == 0:
+            current = cur.fetchone()
+            if current is None:
                 raise CredentialError("unknown user")
-        user = self.get_user(user_id)
-        if user is None:
+            current_role = str(current.get("role") or "user")
+            current_active = bool(int(current.get("is_active", 1)))
+            next_role = normalize_role(role) if role is not None else current_role
+            next_active = current_active if is_active is None else bool(is_active)
+            losing_admin = current_role == "admin" and current_active and (
+                (not next_active) or next_role != "admin"
+            )
+            if losing_admin:
+                cur.execute(
+                    "SELECT COUNT(*) AS n FROM users WHERE role='admin' AND is_active=1"
+                )
+                admins = int((cur.fetchone() or {}).get("n") or 0)
+                if admins <= 1:
+                    raise CredentialError(
+                        "cannot disable or demote the last active admin"
+                    )
+            if fields:
+                values.append(user_id)
+                cur.execute(
+                    f"UPDATE users SET {', '.join(fields)} WHERE id=%s",
+                    tuple(values),
+                )
+            cur.execute(
+                "SELECT id, username, role, is_active, created_at, last_login_at "
+                "FROM users WHERE id = %s",
+                (user_id,),
+            )
+            row = cur.fetchone()
+        if row is None:
             raise CredentialError("unknown user")
-        return user
+        return self._account_from_row(row)
 
     def count_admins(self) -> int:
         with self._lock, self._db() as conn, conn.cursor() as cur:
@@ -352,6 +392,25 @@ class MariaDirectory:
             )
             row = cur.fetchone()
         return int(row["n"] if row else 0)
+
+    def list_sessions(self, user_id: str) -> list[dict[str, str]]:
+        if self.get_user(user_id) is None:
+            raise CredentialError("unknown user")
+        now = _iso()
+        with self._lock, self._db() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT expires_at FROM sessions WHERE user_id=%s AND expires_at > %s",
+                (user_id, now),
+            )
+            rows = cur.fetchall()
+        return [{"expires_at": str(row["expires_at"])} for row in rows]
+
+    def revoke_user_sessions(self, user_id: str) -> int:
+        if self.get_user(user_id) is None:
+            raise CredentialError("unknown user")
+        with self._lock, self._db() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM sessions WHERE user_id=%s", (user_id,))
+            return int(cur.rowcount or 0)
 
     def get_host_setting(self, key: str) -> Any | None:
         with self._lock, self._db() as conn, conn.cursor() as cur:

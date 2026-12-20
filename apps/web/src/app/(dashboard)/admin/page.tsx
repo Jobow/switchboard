@@ -8,9 +8,10 @@ import CardBox from "@/components/shared/CardBox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { apiFetch, isAdminRole, type AccountUser } from "@/lib/api";
+import { formatLatency } from "@/lib/formatStats";
 import { useApp } from "@/context/AppContext";
 
-const BCrumb = [{ title: "Overview" }];
+const BCrumb = [{ title: "Admin" }, { title: "Overview" }];
 
 type QuickLink = {
   title: string;
@@ -40,6 +41,18 @@ const QUICK_LINKS: QuickLink[] = [
     icon: "solar:server-linear",
     adminOnly: false,
   },
+  {
+    title: "Usage",
+    description: "Host totals and per-account request breakdown.",
+    href: "/admin/usage",
+    icon: "solar:chart-2-linear",
+  },
+  {
+    title: "Audit",
+    description: "Recent route and admin events with usernames.",
+    href: "/admin/audit",
+    icon: "solar:clipboard-list-linear",
+  },
 ];
 
 function StatCard({
@@ -64,14 +77,20 @@ function StatCard({
   }[tone];
 
   return (
-    <CardBox className="!p-5">
+    <CardBox className="!p-5 border border-border/60">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-sm text-darklink">{label}</p>
-          <p className="mt-2 text-2xl font-semibold text-dark dark:text-white truncate">
+          <p className="text-xs font-medium uppercase tracking-wide text-darklink">
+            {label}
+          </p>
+          <p className="mt-2 text-2xl font-semibold tabular-nums text-dark dark:text-white truncate">
             {value}
           </p>
-          {hint ? <p className="mt-1 text-xs text-darklink truncate">{hint}</p> : null}
+          {hint ? (
+            <p className="mt-1.5 text-xs text-darklink truncate" title={hint}>
+              {hint}
+            </p>
+          ) : null}
         </div>
         <span
           className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${toneClass}`}
@@ -84,10 +103,11 @@ function StatCard({
 }
 
 export default function AdminOverviewPage() {
-  const { token, user, status, metrics, statusLabel } = useApp();
+  const { token, user, status, metrics, statusLabel, refreshMeta } = useApp();
   const [users, setUsers] = useState<AccountUser[]>([]);
   const [routingSource, setRoutingSource] = useState<string>("—");
   const [hostSource, setHostSource] = useState<string>("—");
+  const [refreshing, setRefreshing] = useState(false);
   const canAdmin = isAdminRole(user?.role);
 
   const load = useCallback(async () => {
@@ -112,37 +132,67 @@ export default function AdminOverviewPage() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+    const timer = window.setInterval(() => {
+      void load();
+      void refreshMeta();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [load, refreshMeta]);
+
+  async function onRefresh() {
+    setRefreshing(true);
+    try {
+      await Promise.all([load(), refreshMeta()]);
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   const activeUsers = users.filter((u) => u.is_active !== false).length;
   const adminCount = users.filter((u) => u.role === "admin").length;
   const localUp = Boolean(status?.ollama.up);
   const cloudUp = Boolean(status?.cloud.up);
+  const p50 = formatLatency(metrics?.latency_p50_ms ?? undefined);
+  const healthyApi =
+    statusLabel === "ok" ||
+    statusLabel === "ready" ||
+    statusLabel.includes("local") ||
+    statusLabel.includes("cloud");
 
   return (
     <>
-      <BreadcrumbComp title="Admin overview" items={BCrumb} />
+      <BreadcrumbComp
+        title="Host control plane"
+        subtitle={`Manage accounts, routing policy, and host limits for this Switchboard instance. Signed in as ${user?.username ?? "—"}.`}
+        items={BCrumb}
+        actions={
+          <>
+            <Badge variant={healthyApi ? "lightSuccess" : "lightWarning"}>
+              API · {statusLabel}
+            </Badge>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="rounded-xl"
+              disabled={refreshing}
+              onClick={() => void onRefresh()}
+            >
+              <Icon
+                icon="solar:refresh-linear"
+                height={16}
+                className={refreshing ? "animate-spin" : ""}
+              />
+              Refresh
+            </Button>
+          </>
+        }
+      />
 
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-semibold text-dark dark:text-white">
-            Host control plane
-          </h2>
-          <p className="mt-1 text-sm text-darklink max-w-2xl">
-            Manage accounts, routing policy, and host limits for this Switchboard
-            instance. Signed in as{" "}
-            <span className="font-medium text-ld">{user?.username}</span>.
-          </p>
-        </div>
-        <Badge variant={statusLabel === "ok" || statusLabel === "ready" ? "lightSuccess" : "lightWarning"}>
-          API · {statusLabel}
-        </Badge>
-      </div>
-
-      <div className="grid gap-6 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 mb-6">
+      <div className="grid gap-5 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 mb-6">
         <StatCard
           label="Users"
-          value={String(users.length)}
+          value={users.length.toLocaleString()}
           hint={`${activeUsers} active · ${adminCount} admin`}
           icon="solar:users-group-rounded-linear"
           tone="primary"
@@ -167,10 +217,10 @@ export default function AdminOverviewPage() {
         />
         <StatCard
           label="Requests"
-          value={String(metrics?.requests ?? 0)}
+          value={(metrics?.requests ?? 0).toLocaleString()}
           hint={
             metrics
-              ? `${Math.round((metrics.error_rate || 0) * 100)}% errors · p50 ${metrics.latency_p50_ms ?? "—"}ms`
+              ? `${Math.round((metrics.error_rate || 0) * 100)}% errors · p50 ${p50 ?? "—"}`
               : "No metrics yet"
           }
           icon="solar:chart-2-linear"
@@ -179,22 +229,29 @@ export default function AdminOverviewPage() {
       </div>
 
       <div className="grid gap-6 grid-cols-1 xl:grid-cols-3 mb-6">
-        <CardBox className="xl:col-span-2">
+        <CardBox className="xl:col-span-2 border border-border/60">
           <h5 className="card-title">Modules</h5>
           <p className="text-sm text-darklink mt-1 mb-5">
             Jump into a configuration area. Operators can view; admins can mutate.
           </p>
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {QUICK_LINKS.map((link) => (
               <Link
                 key={link.href}
                 href={link.href}
-                className="rounded-3xl border border-ld p-4 hover:border-primary hover:bg-lightprimary/40 transition-colors"
+                className="group rounded-2xl border border-border/80 bg-background/60 p-4 hover:border-primary/60 hover:bg-lightprimary/30 hover:shadow-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
               >
-                <span className="inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-lightprimary text-primary">
-                  <Icon icon={link.icon} height={20} width={20} />
-                </span>
-                <h6 className="mt-3 font-semibold text-dark dark:text-white">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-lightprimary text-primary">
+                    <Icon icon={link.icon} height={20} width={20} />
+                  </span>
+                  <Icon
+                    icon="solar:arrow-right-linear"
+                    height={16}
+                    className="text-darklink opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 group-hover:text-primary transition-all"
+                  />
+                </div>
+                <h6 className="mt-3 font-semibold text-dark dark:text-white group-hover:text-primary transition-colors">
                   {link.title}
                 </h6>
                 <p className="mt-1 text-xs text-darklink leading-relaxed">
@@ -205,9 +262,9 @@ export default function AdminOverviewPage() {
           </div>
         </CardBox>
 
-        <CardBox>
+        <CardBox className="border border-border/60">
           <h5 className="card-title">Config sources</h5>
-          <div className="mt-5 flex flex-col gap-4">
+          <div className="mt-5 flex flex-col gap-3.5">
             <div className="flex items-center justify-between gap-3">
               <span className="text-sm text-darklink">Routing</span>
               <Badge variant="lightInfo">{routingSource}</Badge>
@@ -223,6 +280,19 @@ export default function AdminOverviewPage() {
               </Badge>
             </div>
             <div className="flex items-center justify-between gap-3">
+              <span className="text-sm text-darklink">Ollama</span>
+              <span className="text-xs font-medium text-dark dark:text-white truncate max-w-[150px]">
+                {status?.ollama.detail || (localUp ? "ok" : "down")}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm text-darklink">Cloud detail</span>
+              <span className="text-xs font-medium text-dark dark:text-white truncate max-w-[150px]">
+                {status?.cloud.detail ||
+                  (!status?.cloud.configured ? "not set" : cloudUp ? "ok" : "down")}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-border/70">
               <span className="text-sm text-darklink">Your role</span>
               <Badge variant="lightPrimary" className="capitalize">
                 {user?.role || "user"}
@@ -234,7 +304,7 @@ export default function AdminOverviewPage() {
                 users or change host/routing.
               </p>
             ) : null}
-            <Button asChild className="mt-2 w-full">
+            <Button asChild className="mt-2 w-full rounded-xl">
               <Link href="/admin/users">
                 <Icon icon="solar:user-plus-outline" height={18} />
                 Manage users
@@ -244,19 +314,49 @@ export default function AdminOverviewPage() {
         </CardBox>
       </div>
 
-      <CardBox>
+      <CardBox className="border border-border/60">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h5 className="card-title">Route mix</h5>
-            <p className="text-sm text-darklink mt-1">
+            <p className="text-sm text-darklink mt-1 tabular-nums">
               Local {Math.round(metrics?.local_pct ?? 0)}% · Cloud{" "}
               {Math.round(metrics?.cloud_pct ?? 0)}%
             </p>
           </div>
-          <Button variant="outline" asChild>
-            <Link href="/usage">Open usage</Link>
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" className="rounded-xl" asChild>
+              <Link href="/admin/audit">Open audit</Link>
+            </Button>
+            <Button variant="outline" size="sm" className="rounded-xl" asChild>
+              <Link href="/admin/usage">Open usage</Link>
+            </Button>
+          </div>
         </div>
+        {(metrics?.by_user || []).length > 0 ? (
+          <div className="mt-5 pt-4 border-t border-border/70">
+            <p className="text-xs font-semibold uppercase tracking-wider text-darklink mb-3">
+              Top accounts
+            </p>
+            <ul className="divide-y divide-border/60">
+              {(metrics?.by_user || []).slice(0, 5).map((row) => (
+                <li
+                  key={row.user_id}
+                  className="flex items-center justify-between py-2.5 text-sm"
+                >
+                  <Link
+                    href={`/admin/usage?user=${encodeURIComponent(row.user_id)}`}
+                    className="font-medium text-primary hover:underline"
+                  >
+                    {row.username}
+                  </Link>
+                  <span className="text-darklink tabular-nums">
+                    {row.requests.toLocaleString()} requests · {row.errors.toLocaleString()} errors
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </CardBox>
     </>
   );

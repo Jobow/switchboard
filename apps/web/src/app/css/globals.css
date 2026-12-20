@@ -7,6 +7,7 @@
 @import "./theme/dark-colors.css" layer(utilities);
 @import "./override/reboot.css" layer(utilities);
 @import "./stitch-theme.css";
+@import "./theme/color-themes.css";
 @import "tw-animate-css";
 
 @custom-variant dark (&:is(.dark *));

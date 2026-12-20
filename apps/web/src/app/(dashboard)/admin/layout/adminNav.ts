@@ -38,6 +38,18 @@ export const ADMIN_NAV: AdminNavSection[] = [
         icon: "solar:server-linear",
         match: "prefix",
       },
+      {
+        name: "Usage",
+        href: "/admin/usage",
+        icon: "solar:chart-2-linear",
+        match: "prefix",
+      },
+      {
+        name: "Audit",
+        href: "/admin/audit",
+        icon: "solar:clipboard-list-linear",
+        match: "prefix",
+      },
     ],
   },
   {
@@ -50,10 +62,10 @@ export const ADMIN_NAV: AdminNavSection[] = [
         match: "exact",
       },
       {
-        name: "Usage",
+        name: "Your usage",
         href: "/usage",
         icon: "solar:chart-line-duotone",
-        match: "prefix",
+        match: "exact",
       },
     ],
   },

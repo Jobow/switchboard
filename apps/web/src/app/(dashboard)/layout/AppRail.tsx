@@ -6,6 +6,8 @@ import { useTheme } from "next-themes";
 import { useApp } from "@/context/AppContext";
 import { isOpsRole } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import ColorThemePicker from "@/components/shared/ColorThemePicker";
+import BrandMark from "@/components/shared/BrandMark";
 
 type RailItemProps = {
   href?: string;
@@ -101,8 +103,8 @@ export default function AppRail() {
           aria-label="Switchboard home"
           className="flex flex-col items-center gap-1.5 mb-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-2xl"
         >
-          <span className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-white/15 font-headline text-lg ring-1 ring-white/20">
-            S
+          <span className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-white/15 text-white ring-1 ring-white/20">
+            <BrandMark tone="on-brand" decorative className="h-7 w-7" />
           </span>
           <span
             className={cn(
@@ -139,6 +141,7 @@ export default function AppRail() {
       </div>
 
       <div className="flex flex-col items-center gap-1.5">
+        <ColorThemePicker variant="rail" side="right" align="end" />
         <RailItem
           label={theme === "dark" ? "Light" : "Dark"}
           icon={theme === "dark" ? "light_mode" : "dark_mode"}

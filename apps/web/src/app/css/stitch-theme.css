@@ -154,18 +154,18 @@
 .sb-atmosphere {
   background-color: var(--color-light-background);
   background-image:
-    radial-gradient(ellipse 90% 70% at 0% 0%, rgba(0, 88, 195, 0.1), transparent 55%),
-    radial-gradient(ellipse 70% 50% at 100% 100%, rgba(8, 8, 64, 0.08), transparent 50%),
-    linear-gradient(180deg, #f5f7fb 0%, #eef2f8 100%);
+    radial-gradient(ellipse 90% 70% at 0% 0%, var(--sb-atmo-1, rgba(0, 88, 195, 0.1)), transparent 55%),
+    radial-gradient(ellipse 70% 50% at 100% 100%, var(--sb-atmo-2, rgba(8, 8, 64, 0.08)), transparent 50%),
+    linear-gradient(180deg, var(--sb-atmo-top, #f5f7fb) 0%, var(--sb-atmo-bottom, #eef2f8) 100%);
 }
 
 .dark .sb-atmosphere,
 html.dark .sb-atmosphere {
   background-color: var(--color-dark-background);
   background-image:
-    radial-gradient(ellipse 90% 70% at 0% 0%, rgba(96, 165, 250, 0.1), transparent 55%),
-    radial-gradient(ellipse 70% 50% at 100% 100%, rgba(8, 8, 64, 0.55), transparent 50%),
-    linear-gradient(180deg, #0b0f17 0%, #0f1520 100%);
+    radial-gradient(ellipse 90% 70% at 0% 0%, var(--sb-atmo-dark-1, rgba(96, 165, 250, 0.1)), transparent 55%),
+    radial-gradient(ellipse 70% 50% at 100% 100%, var(--sb-atmo-dark-2, rgba(8, 8, 64, 0.55)), transparent 50%),
+    linear-gradient(180deg, var(--sb-atmo-dark-top, #0b0f17) 0%, var(--sb-atmo-dark-bottom, #0f1520) 100%);
 }
 
 .sb-fade-in {

@@ -1,0 +1,184 @@
+/* Selectable Switchboard Color Themes (applied via html[data-color-theme="..."])
+ * Covers both Workspace (Stitch) tokens and Admin/Login tokens in light and dark modes.
+ */
+
+:root {
+  --sb-atmo-1: rgba(0, 88, 195, 0.1);
+  --sb-atmo-2: rgba(8, 8, 64, 0.08);
+  --sb-atmo-top: #f5f7fb;
+  --sb-atmo-bottom: #eef2f8;
+  --sb-atmo-dark-1: rgba(96, 165, 250, 0.11);
+  --sb-atmo-dark-2: rgba(8, 8, 64, 0.55);
+  --sb-atmo-dark-top: #0b0f17;
+  --sb-atmo-dark-bottom: #0f1520;
+}
+
+/* ── Emerald ──────────────────────────────────────────────────────────────── */
+html[data-color-theme="emerald"] {
+  --color-brand-navy: #064e3b;
+  --color-on-brand-navy: #ffffff;
+
+  --color-light-primary: #047857;
+  --color-light-primary-container: #059669;
+  --color-light-primary-soft: #d1fae5;
+  --color-light-on-primary-soft: #065f46;
+  --color-light-secondary: #0f766e;
+
+  --color-dark-primary: #34d399;
+  --color-dark-on-primary: #022c22;
+  --color-dark-primary-container: #059669;
+  --color-dark-primary-soft: #064e3b;
+  --color-dark-on-primary-soft: #a7f3d0;
+  --color-dark-secondary: #5eead4;
+
+  --color-primary: #059669;
+  --color-secondary: #0d9488;
+  --color-lightprimary: color-mix(in oklab, var(--color-primary) 13%, transparent);
+  --color-lightsecondary: color-mix(in oklab, var(--color-secondary) 13%, transparent);
+  --color-primary-emphasis: color-mix(in oklab, var(--color-primary) 80%, black);
+  --color-secondary-emphasis: color-mix(in oklab, var(--color-secondary) 80%, black);
+
+  --sb-atmo-1: rgba(5, 150, 105, 0.11);
+  --sb-atmo-2: rgba(6, 78, 59, 0.08);
+  --sb-atmo-top: #f4faf7;
+  --sb-atmo-bottom: #eaf5ef;
+  --sb-atmo-dark-1: rgba(52, 211, 153, 0.11);
+  --sb-atmo-dark-2: rgba(6, 78, 59, 0.5);
+}
+
+/* ── Violet ───────────────────────────────────────────────────────────────── */
+html[data-color-theme="violet"] {
+  --color-brand-navy: #2e1065;
+  --color-on-brand-navy: #ffffff;
+
+  --color-light-primary: #6d28d9;
+  --color-light-primary-container: #7c3aed;
+  --color-light-primary-soft: #ede9fe;
+  --color-light-on-primary-soft: #5b21b6;
+  --color-light-secondary: #9333ea;
+
+  --color-dark-primary: #a78bfa;
+  --color-dark-on-primary: #1e103c;
+  --color-dark-primary-container: #7c3aed;
+  --color-dark-primary-soft: #2e1065;
+  --color-dark-on-primary-soft: #ddd6fe;
+  --color-dark-secondary: #e879f9;
+
+  --color-primary: #7c3aed;
+  --color-secondary: #c026d3;
+  --color-lightprimary: color-mix(in oklab, var(--color-primary) 13%, transparent);
+  --color-lightsecondary: color-mix(in oklab, var(--color-secondary) 13%, transparent);
+  --color-primary-emphasis: color-mix(in oklab, var(--color-primary) 80%, black);
+  --color-secondary-emphasis: color-mix(in oklab, var(--color-secondary) 80%, black);
+
+  --sb-atmo-1: rgba(124, 58, 237, 0.1);
+  --sb-atmo-2: rgba(46, 16, 101, 0.08);
+  --sb-atmo-top: #f8f6fd;
+  --sb-atmo-bottom: #f1ecfb;
+  --sb-atmo-dark-1: rgba(167, 139, 250, 0.12);
+  --sb-atmo-dark-2: rgba(46, 16, 101, 0.55);
+}
+
+/* ── Sunset (Amber) ───────────────────────────────────────────────────────── */
+html[data-color-theme="amber"] {
+  --color-brand-navy: #451a03;
+  --color-on-brand-navy: #ffffff;
+
+  --color-light-primary: #b45309;
+  --color-light-primary-container: #d97706;
+  --color-light-primary-soft: #fef3c7;
+  --color-light-on-primary-soft: #92400e;
+  --color-light-secondary: #c2410c;
+
+  --color-dark-primary: #fbbf24;
+  --color-dark-on-primary: #331600;
+  --color-dark-primary-container: #d97706;
+  --color-dark-primary-soft: #451a03;
+  --color-dark-on-primary-soft: #fde68a;
+  --color-dark-secondary: #fb923c;
+
+  --color-primary: #d97706;
+  --color-secondary: #ea580c;
+  --color-lightprimary: color-mix(in oklab, var(--color-primary) 14%, transparent);
+  --color-lightsecondary: color-mix(in oklab, var(--color-secondary) 14%, transparent);
+  --color-primary-emphasis: color-mix(in oklab, var(--color-primary) 80%, black);
+  --color-secondary-emphasis: color-mix(in oklab, var(--color-secondary) 80%, black);
+
+  --sb-atmo-1: rgba(217, 119, 6, 0.11);
+  --sb-atmo-2: rgba(69, 26, 3, 0.08);
+  --sb-atmo-top: #fdfaf5;
+  --sb-atmo-bottom: #f9f2e6;
+  --sb-atmo-dark-1: rgba(251, 191, 36, 0.11);
+  --sb-atmo-dark-2: rgba(69, 26, 3, 0.55);
+}
+
+/* ── Rose ─────────────────────────────────────────────────────────────────── */
+html[data-color-theme="rose"] {
+  --color-brand-navy: #4c0519;
+  --color-on-brand-navy: #ffffff;
+
+  --color-light-primary: #be123c;
+  --color-light-primary-container: #e11d48;
+  --color-light-primary-soft: #ffe4e6;
+  --color-light-on-primary-soft: #9f1239;
+  --color-light-secondary: #db2777;
+
+  --color-dark-primary: #fb7185;
+  --color-dark-on-primary: #3b0514;
+  --color-dark-primary-container: #e11d48;
+  --color-dark-primary-soft: #4c0519;
+  --color-dark-on-primary-soft: #fecdd3;
+  --color-dark-secondary: #f472b6;
+
+  --color-primary: #e11d48;
+  --color-secondary: #ec4899;
+  --color-lightprimary: color-mix(in oklab, var(--color-primary) 13%, transparent);
+  --color-lightsecondary: color-mix(in oklab, var(--color-secondary) 13%, transparent);
+  --color-primary-emphasis: color-mix(in oklab, var(--color-primary) 80%, black);
+  --color-secondary-emphasis: color-mix(in oklab, var(--color-secondary) 80%, black);
+
+  --sb-atmo-1: rgba(225, 29, 72, 0.1);
+  --sb-atmo-2: rgba(76, 5, 25, 0.08);
+  --sb-atmo-top: #fdf6f8;
+  --sb-atmo-bottom: #f9ecf0;
+  --sb-atmo-dark-1: rgba(251, 113, 133, 0.11);
+  --sb-atmo-dark-2: rgba(76, 5, 25, 0.55);
+}
+
+/* ── Graphite (Slate) ─────────────────────────────────────────────────────── */
+html[data-color-theme="slate"] {
+  --color-brand-navy: #0f172a;
+  --color-on-brand-navy: #ffffff;
+
+  --color-light-primary: #334155;
+  --color-light-primary-container: #475569;
+  --color-light-primary-soft: #e2e8f0;
+  --color-light-on-primary-soft: #1e293b;
+  --color-light-secondary: #0284c7;
+
+  --color-dark-primary: #94a3b8;
+  --color-dark-on-primary: #0f172a;
+  --color-dark-primary-container: #475569;
+  --color-dark-primary-soft: #1e293b;
+  --color-dark-on-primary-soft: #e2e8f0;
+  --color-dark-secondary: #38bdf8;
+
+  --color-primary: #475569;
+  --color-secondary: #0ea5e9;
+  --color-lightprimary: color-mix(in oklab, var(--color-primary) 13%, transparent);
+  --color-lightsecondary: color-mix(in oklab, var(--color-secondary) 13%, transparent);
+  --color-primary-emphasis: color-mix(in oklab, var(--color-primary) 80%, black);
+  --color-secondary-emphasis: color-mix(in oklab, var(--color-secondary) 80%, black);
+
+  --sb-atmo-1: rgba(71, 85, 105, 0.1);
+  --sb-atmo-2: rgba(15, 23, 42, 0.07);
+  --sb-atmo-top: #f7f8fa;
+  --sb-atmo-bottom: #eff1f5;
+  --sb-atmo-dark-1: rgba(148, 163, 184, 0.1);
+  --sb-atmo-dark-2: rgba(15, 23, 42, 0.6);
+}
+
+html.dark[data-color-theme] {
+  --color-lightprimary: color-mix(in oklab, var(--color-primary) 20%, transparent);
+  --color-lightsecondary: color-mix(in oklab, var(--color-secondary) 20%, transparent);
+}

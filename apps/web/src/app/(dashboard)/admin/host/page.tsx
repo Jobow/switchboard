@@ -4,11 +4,12 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { Icon } from "@iconify/react";
 import BreadcrumbComp from "@/app/(dashboard)/layout/shared/breadcrumb/BreadcrumbComp";
 import CardBox from "@/components/shared/CardBox";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, isAdminRole } from "@/lib/api";
 import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
 
@@ -26,10 +27,12 @@ const BCrumb = [
 ];
 
 export default function AdminHostPage() {
-  const { token } = useApp();
+  const { token, user } = useApp();
   const { showToast } = useToast();
   const [doc, setDoc] = useState<HostDoc | null>(null);
   const [busy, setBusy] = useState(false);
+  const canMutate = isAdminRole(user?.role);
+  const locked = busy || !canMutate;
 
   const load = useCallback(async () => {
     const res = await apiFetch("/admin/host", token);
@@ -44,131 +47,203 @@ export default function AdminHostPage() {
 
   async function onSave(event: FormEvent) {
     event.preventDefault();
-    if (!doc) return;
+    if (!doc || !canMutate) return;
     setBusy(true);
-    const res = await apiFetch("/admin/host", token, {
-      method: "PUT",
-      body: JSON.stringify({
-        rate_limit: doc.rate_limit,
-        concurrency: doc.concurrency,
-        audit: { log_prompts: doc.audit?.log_prompts },
-      }),
-    });
-    setBusy(false);
-    if (!res.ok) {
+    try {
+      const res = await apiFetch("/admin/host", token, {
+        method: "PUT",
+        body: JSON.stringify({
+          rate_limit: doc.rate_limit,
+          concurrency: doc.concurrency,
+          audit: { log_prompts: doc.audit?.log_prompts },
+        }),
+      });
+      if (!res.ok) {
+        showToast("Save failed");
+        return;
+      }
+      const body = await res.json();
+      setDoc(body.data);
+      showToast("Host settings saved");
+    } catch {
       showToast("Save failed");
-      return;
+    } finally {
+      setBusy(false);
     }
-    const body = await res.json();
-    setDoc(body.data);
-    showToast("Host settings saved");
   }
 
   if (!doc) {
-    return <div className="text-sm text-darklink">Loading host…</div>;
+    return (
+      <>
+        <BreadcrumbComp
+          title="Host"
+          subtitle="Rate limits, concurrency caps, and audit behavior for this Switchboard host."
+          items={BCrumb}
+        />
+        <CardBox className="max-w-4xl border border-border/60">
+          <div className="flex items-center gap-2 text-sm text-darklink py-6">
+            <Icon icon="solar:refresh-linear" height={18} className="animate-spin" />
+            Loading host settings…
+          </div>
+        </CardBox>
+      </>
+    );
   }
 
   return (
-    <form onSubmit={onSave} className="max-w-3xl">
-      <BreadcrumbComp title="Host" items={BCrumb} />
+    <form onSubmit={onSave}>
+      <BreadcrumbComp
+        title="Host"
+        subtitle="Rate limits, concurrency caps, and audit behavior. Secrets stay in environment variables."
+        items={BCrumb}
+        actions={
+          <Badge variant="lightInfo">Source · {doc.source || "toml"}</Badge>
+        }
+      />
 
-      <CardBox>
-        <h5 className="card-title">Host operations</h5>
-        <p className="text-sm text-darklink mt-1 mb-6">
-          Rate limits and concurrency. Secrets stay in environment variables.
-          Source: <span className="font-medium text-ld">{doc.source}</span>
-        </p>
-
-        <div className="flex flex-col gap-6">
-          <div>
-            <Label htmlFor="rpm">Requests per minute</Label>
-            <Input
-              id="rpm"
-              className="mt-2"
-              type="number"
-              min={1}
-              value={doc.rate_limit?.requests_per_minute ?? 30}
-              onChange={(e) =>
-                setDoc({
-                  ...doc,
-                  rate_limit: { requests_per_minute: Number(e.target.value) },
-                })
-              }
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <Label htmlFor="local-inflight">Local inflight</Label>
-              <Input
-                id="local-inflight"
-                className="mt-2"
-                type="number"
-                min={1}
-                value={doc.concurrency?.local_inflight ?? 1}
-                onChange={(e) =>
-                  setDoc({
-                    ...doc,
-                    concurrency: {
-                      ...doc.concurrency,
-                      local_inflight: Number(e.target.value),
-                    },
-                  })
-                }
-              />
-            </div>
-            <div>
-              <Label htmlFor="cloud-inflight">Cloud inflight</Label>
-              <Input
-                id="cloud-inflight"
-                className="mt-2"
-                type="number"
-                min={1}
-                value={doc.concurrency?.cloud_inflight ?? 4}
-                onChange={(e) =>
-                  setDoc({
-                    ...doc,
-                    concurrency: {
-                      ...doc.concurrency,
-                      cloud_inflight: Number(e.target.value),
-                    },
-                  })
-                }
-              />
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <Label htmlFor="log-prompts">Log prompts in audit</Label>
-              <p className="text-xs text-darklink mt-1">
-                Audit dir: {doc.audit?.dir || "—"}
-              </p>
-            </div>
-            <Switch
-              id="log-prompts"
-              checked={Boolean(doc.audit?.log_prompts)}
-              onCheckedChange={(checked) =>
-                setDoc({
-                  ...doc,
-                  audit: { ...doc.audit, log_prompts: checked },
-                })
-              }
-            />
-          </div>
-
-          <p className="text-sm text-darklink">
-            Auth enabled (TOML/env): {doc.auth?.enabled ? "yes" : "no"}
-          </p>
-
-          <div>
-            <Button type="submit" disabled={busy}>
-              <Icon icon="solar:diskette-outline" height={18} />
-              Save host
-            </Button>
-          </div>
+      {!canMutate ? (
+        <div className="mb-5 flex items-center gap-2.5 rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm text-darklink max-w-4xl">
+          <Icon icon="solar:info-circle-linear" height={18} className="shrink-0" />
+          <span>Operators can view host settings. Only admins can save changes.</span>
         </div>
-      </CardBox>
+      ) : null}
+
+      <fieldset disabled={locked} className="min-w-0 border-0 p-0 m-0 max-w-4xl">
+        <div className="flex flex-col gap-6">
+          <CardBox className="border border-border/60">
+            <h5 className="card-title">Throughput &amp; concurrency</h5>
+            <p className="text-sm text-darklink mt-1 mb-6">
+              Guard local GPU and cloud backends against burst traffic.
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+              <div>
+                <Label htmlFor="rpm">Requests per minute</Label>
+                <Input
+                  id="rpm"
+                  className="mt-2"
+                  type="number"
+                  min={1}
+                  value={doc.rate_limit?.requests_per_minute ?? 30}
+                  onChange={(e) =>
+                    setDoc({
+                      ...doc,
+                      rate_limit: { requests_per_minute: Number(e.target.value) },
+                    })
+                  }
+                />
+                <p className="text-xs text-darklink mt-1.5">
+                  Per-client sliding window limit.
+                </p>
+              </div>
+
+              <div>
+                <Label htmlFor="local-inflight">Local inflight</Label>
+                <Input
+                  id="local-inflight"
+                  className="mt-2"
+                  type="number"
+                  min={1}
+                  value={doc.concurrency?.local_inflight ?? 1}
+                  onChange={(e) =>
+                    setDoc({
+                      ...doc,
+                      concurrency: {
+                        ...doc.concurrency,
+                        local_inflight: Number(e.target.value),
+                      },
+                    })
+                  }
+                />
+                <p className="text-xs text-darklink mt-1.5">
+                  Max parallel local GPU requests.
+                </p>
+              </div>
+
+              <div>
+                <Label htmlFor="cloud-inflight">Cloud inflight</Label>
+                <Input
+                  id="cloud-inflight"
+                  className="mt-2"
+                  type="number"
+                  min={1}
+                  value={doc.concurrency?.cloud_inflight ?? 4}
+                  onChange={(e) =>
+                    setDoc({
+                      ...doc,
+                      concurrency: {
+                        ...doc.concurrency,
+                        cloud_inflight: Number(e.target.value),
+                      },
+                    })
+                  }
+                />
+                <p className="text-xs text-darklink mt-1.5">
+                  Max parallel cloud API calls.
+                </p>
+              </div>
+            </div>
+          </CardBox>
+
+          <CardBox className="border border-border/60">
+            <h5 className="card-title">Audit &amp; security</h5>
+            <p className="text-sm text-darklink mt-1 mb-5">
+              Control what gets recorded on disk and verify host authentication status.
+            </p>
+
+            <div className="flex flex-col divide-y divide-border/70">
+              <div className="flex items-center justify-between gap-4 pb-4">
+                <div>
+                  <Label htmlFor="log-prompts">Log prompts in audit</Label>
+                  <p className="text-xs text-darklink mt-1">
+                    Audit directory:{" "}
+                    <code className="font-mono text-dark dark:text-white">
+                      {doc.audit?.dir || "—"}
+                    </code>
+                  </p>
+                </div>
+                <Switch
+                  id="log-prompts"
+                  checked={Boolean(doc.audit?.log_prompts)}
+                  onCheckedChange={(checked) =>
+                    setDoc({
+                      ...doc,
+                      audit: { ...doc.audit, log_prompts: checked },
+                    })
+                  }
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 pt-4">
+                <div>
+                  <p className="text-sm font-medium text-dark dark:text-white">
+                    Host authentication
+                  </p>
+                  <p className="text-xs text-darklink mt-0.5">
+                    Configured via TOML / environment variables (read-only here).
+                  </p>
+                </div>
+                <Badge variant={doc.auth?.enabled ? "lightSuccess" : "lightWarning"}>
+                  {doc.auth?.enabled ? "Enabled" : "Disabled"}
+                </Badge>
+              </div>
+            </div>
+
+            {canMutate ? (
+              <div className="mt-6 pt-5 border-t border-border/70 flex items-center gap-3">
+                <Button type="submit" className="rounded-xl" disabled={busy}>
+                  <Icon
+                    icon={busy ? "solar:refresh-linear" : "solar:diskette-outline"}
+                    height={18}
+                    className={busy ? "animate-spin" : ""}
+                  />
+                  {busy ? "Saving…" : "Save host"}
+                </Button>
+              </div>
+            ) : null}
+          </CardBox>
+        </div>
+      </fieldset>
     </form>
   );
 }

@@ -33,7 +33,7 @@ export default function AdminLayout({
   return (
     <div className="flex h-dvh w-full min-h-0 bg-lightgray dark:bg-dark">
       <aside
-        className="hidden xl:flex w-[270px] shrink-0 border-e border-ld"
+        className="hidden xl:flex w-[264px] shrink-0 border-e border-border"
         aria-label="Admin sidebar"
       >
         <div className="w-full">
@@ -44,7 +44,7 @@ export default function AdminLayout({
       <div className="flex min-w-0 flex-1 flex-col">
         <AdminHeader />
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="container mx-auto px-4 py-6 sm:px-6">{children}</div>
+          <div className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8">{children}</div>
         </div>
       </div>
     </div>

@@ -31,9 +31,10 @@ Validated on modest laptop GPUs (e.g. 4 GB VRAM) with a small Qwen GGUF for resp
 | **Profiles** | `chat` / `code` / `concise` — system prompt, temperature, token caps |
 | **Streaming** | SSE phases (`status`, `thinking`, `token`, `done`) with Time / Tokens in the UI |
 | **CLI** | `switchboard` / `sb` — `doctor`, `once`, `batch`, `chat`, `serve`, `local stop`, `models register` |
-| **API** | `POST /route`, SSE `/route/stream`, `/status`, `/metrics`, threads, attachments |
-| **UI** | Register/login, multi-turn streaming, attachments (text/code/PDF), routing controls with explain chip, force-cloud, usage mix bars |
-| **Team safety** | Bearer tokens and/or session cookies, rate limit, audit logs (prompts off by default), secret redaction |
+| **API** | `POST /route`, SSE `/route/stream`, `/status`, `/metrics`, threads, attachments; `POST /auth/register` returns `403` (signup closed) |
+| **UI** | Sign-in, multi-turn streaming, attachments (text/code/PDF), routing controls with explain chip, force-cloud, usage mix bars |
+| **Admin** | `/admin` for `admin` / `operator`: users, routing, host, per-account usage, audit. Operators view; only admins mutate. Public signup is closed |
+| **Team safety** | Bearer tokens and/or session cookies, RBAC, rate limit, audit logs (prompts off by default), secret redaction |
 | **Unsloth path** | Separate venv, serve on `:8008`, GGUF export → register with Ollama |
 | **Evals** | Offline golden routes in `evals/golden_routes.jsonl` |
 
@@ -71,13 +72,14 @@ ollama pull qwen2.5:1.5b-hybrid
 # 2) Env (never commit .env)
 Copy-Item .env.example .env
 # Edit .env: SWITCHBOARD_API_TOKENS, optional SWITCHBOARD_CLOUD_API_KEY,
-# and SWITCHBOARD_DB_* (Compose fills DB host; set passwords as needed)
+# SWITCHBOARD_DB_* (Compose fills DB host; set passwords as needed),
+# and SWITCHBOARD_BOOTSTRAP_ADMIN=user:pass for the first admin (signup is closed)
 
 # 3) API + web + MariaDB (Ollama stays on the host)
 .\scripts\stack\compose-up.ps1
 ```
 
-Open `http://127.0.0.1:3000` (or `http://<host-ip>:3000` from another machine on the same private network).
+Open `http://127.0.0.1:3000` (or `http://<host-ip>:3000` from another machine on the same private network). Sign in with the bootstrap admin, then create the rest of the team at `/admin/users`. Public signup is closed.
 
 Stop with `.\scripts\stack\compose-down.ps1`.
 
@@ -128,10 +130,11 @@ Copy `.env.example` → `.env`. **Never commit `.env`.**
 | --- | --- |
 | `SWITCHBOARD_CLOUD_API_KEY` | Optional cloud OpenAI-compatible key |
 | `SWITCHBOARD_API_TOKENS` | Comma-separated bearer tokens (required when `[auth].enabled`) |
-| `SWITCHBOARD_DB_*` | MariaDB for UI register/login |
+| `SWITCHBOARD_DB_*` | MariaDB for UI login and per-user threads |
+| `SWITCHBOARD_BOOTSTRAP_ADMIN` | One-time `username:password` when no admin exists; remove or rotate after first boot |
 | `SWITCHBOARD_OLLAMA_BASE_URL` | Optional override (Compose uses `host.docker.internal:11434`) |
 
-Leave the cloud key empty to keep prompts local-only. Without `SWITCHBOARD_DB_NAME` (and a reachable DB), UI auth returns `503`; CLI and bearer `POST /route` still work.
+Leave the cloud key empty to keep prompts local-only. Without `SWITCHBOARD_DB_NAME` (and a reachable DB), UI auth returns `503`; CLI and bearer `POST /route` still work. Public signup is disabled: admins create UI accounts. Operators can open Admin and read settings, usage, and audit; only admins can change users, routing, or host, reset passwords, or revoke sessions. Bearer API tokens stay at operator level. Members see only their own usage on `/usage` and `/metrics`. If a database already has users but no admin, the earliest account is promoted to admin so the host is not locked out. The last active admin cannot be disabled or demoted.
 
 ---
 
@@ -144,7 +147,7 @@ Leave the cloud key empty to keep prompts local-only. Without `SWITCHBOARD_DB_NA
 # or: .\scripts\stack\dev-stack.ps1
 ```
 
-Teammates open `http://<host-ip>:3000`. Share a bearer token from `SWITCHBOARD_API_TOKENS` for API clients; UI users register/sign in when MariaDB is configured.
+Teammates open `http://<host-ip>:3000` and sign in with an account an admin created. Share a bearer token from `SWITCHBOARD_API_TOKENS` for API clients. UI login needs MariaDB configured.
 
 **CLI** (venv install)
 

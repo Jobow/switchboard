@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Alata, Instrument_Sans, Red_Hat_Mono } from "next/font/google";
 import { ThemeProvider } from "@/components/theme-provider";
+import { COLOR_THEME_INIT_SCRIPT } from "@/lib/colorThemes";
 import "./css/globals.css";
 
 const alata = Alata({
@@ -37,6 +38,7 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: COLOR_THEME_INIT_SCRIPT }} />
         <link
           href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0&display=block"
           rel="stylesheet"

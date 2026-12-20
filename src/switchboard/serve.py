@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
-from switchboard.audit import append_audit
+from switchboard.audit import append_audit, read_audit
 from switchboard.auth import token_fingerprint, verify_bearer
 from switchboard.config import ALLOWED_PROFILES, SwitchboardConfig, load_config
 from switchboard.directory import AccountUser, TeamDirectory, UserSettings
@@ -170,7 +170,7 @@ def create_app(
         for secret in (base_settings.cloud_api_key, *base_settings.api_tokens)
         if secret
     )
-    metrics_cache: dict[str, Any] = {"at": 0.0, "data": None}
+    metrics_cache: dict[str, Any] = {}
 
     shared_client = http_client
     owns_shared_client = False
@@ -226,12 +226,14 @@ def create_app(
             return await call_next(request)
         token = ""
         user_id = ""
+        username = ""
         account_role = ""
         session_token = request.cookies.get(SESSION_COOKIE, "")
         if directory is not None and session_token:
             account = await asyncio.to_thread(directory.user_for_token, session_token)
             if account is not None:
                 user_id = account.id
+                username = account.username
                 token = f"user:{account.username}"
                 account_role = account.role
         live = _settings()
@@ -248,10 +250,12 @@ def create_app(
                     media_type="application/json",
                 )
             token = matched
+            username = "api"
             account_role = BEARER_EFFECTIVE_ROLE
         elif not live.auth_enabled and not user_id:
             token = ""
         request.state.user_id = user_id
+        request.state.username = username
         request.state.api_token = token
         request.state.token_fp = token_fingerprint(token) if token else ""
         request.state.role = account_role
@@ -306,16 +310,34 @@ def create_app(
         payload = status_payload(_settings(), shared_client)
         return {"success": True, "data": payload, "error": None}
 
+    def _audit_actor(request: Request) -> tuple[str, str]:
+        user_id = str(getattr(request.state, "user_id", "") or "")
+        username = str(getattr(request.state, "username", "") or "")
+        return user_id, username
+
+    def _metrics_scope(request: Request, user_id: str | None) -> str | None:
+        role = str(getattr(request.state, "role", "") or "")
+        actor = str(getattr(request.state, "user_id", "") or "")
+        if role in OPS_ROLES:
+            wanted = (user_id or "").strip()
+            return wanted or None
+        return actor or None
+
     @app.get("/metrics")
-    def metrics() -> dict[str, Any]:
+    def metrics(request: Request, user_id: str | None = None) -> dict[str, Any]:
+        scope_user = _metrics_scope(request, user_id)
+        cache_key = scope_user or "host"
         now = time.monotonic()
-        cached = metrics_cache.get("data")
-        if cached is not None and (now - float(metrics_cache["at"])) < _METRICS_CACHE_TTL_S:
-            data = cached
+        cached = metrics_cache.get(cache_key)
+        if (
+            isinstance(cached, dict)
+            and cached.get("data") is not None
+            and (now - float(cached.get("at") or 0)) < _METRICS_CACHE_TTL_S
+        ):
+            data = cached["data"]
         else:
-            data = summarize_audit(audit_dir)
-            metrics_cache["data"] = data
-            metrics_cache["at"] = now
+            data = summarize_audit(audit_dir, user_id=scope_user)
+            metrics_cache[cache_key] = {"data": data, "at": now}
         return {
             "success": True,
             "data": data,
@@ -543,6 +565,7 @@ def create_app(
         _require_route_budget(request)
         started = time.perf_counter()
         token_fp = getattr(request.state, "token_fp", "")
+        actor_id, actor_name = _audit_actor(request)
         audit_prompt = _audit_prompt(body)
         try:
             live = _settings()
@@ -575,6 +598,8 @@ def create_app(
                 log_prompts=_settings().audit_log_prompts,
                 secrets=secrets,
                 latency_ms=(time.perf_counter() - started) * 1000,
+                user_id=actor_id,
+                username=actor_name,
             )
             return {"success": False, "data": None, "error": str(exc)}
         append_audit(
@@ -590,6 +615,8 @@ def create_app(
             latency_ms=result.latency_ms,
             prompt_tokens=result.prompt_tokens,
             completion_tokens=result.completion_tokens,
+            user_id=actor_id,
+            username=actor_name,
         )
         payload = result.as_dict()
         payload["profile"] = body.profile
@@ -599,6 +626,7 @@ def create_app(
     def route_stream(body: RouteRequest, request: Request) -> StreamingResponse:
         _require_route_budget(request)
         token_fp = getattr(request.state, "token_fp", "")
+        actor_id, actor_name = _audit_actor(request)
         raw_messages = (
             [item.model_dump() for item in body.messages]
             if body.messages
@@ -712,6 +740,8 @@ def create_app(
                     latency_ms=(time.perf_counter() - started) * 1000,
                     prompt_tokens=prompt_tokens or None,
                     completion_tokens=completion_tokens or None,
+                    user_id=actor_id,
+                    username=actor_name,
                 )
 
         return StreamingResponse(
@@ -728,9 +758,14 @@ def create_app(
     def admin_list_users(request: Request) -> dict[str, Any]:
         _require_roles(request, OPS_ROLES)
         accounts = _require_directory()
+        rows = []
+        for user in accounts.list_users():
+            item = dict(user.as_dict())
+            item["session_count"] = len(accounts.list_sessions(user.id))
+            rows.append(item)
         return {
             "success": True,
-            "data": [u.as_dict() for u in accounts.list_users()],
+            "data": rows,
             "error": None,
         }
 
@@ -747,6 +782,7 @@ def create_app(
             )
         except (CredentialError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        actor_id, actor_name = _audit_actor(request)
         append_audit(
             audit_dir=audit_dir,
             event="admin_user_create",
@@ -756,8 +792,29 @@ def create_app(
             prompt=user.username,
             log_prompts=False,
             secrets=secrets,
+            user_id=actor_id,
+            username=actor_name,
         )
         return {"success": True, "data": user.as_dict(), "error": None}
+
+    def _guard_last_admin(
+        accounts: TeamDirectory | MariaDirectory,
+        user_id: str,
+        *,
+        role: str | None,
+        is_active: bool | None,
+    ) -> None:
+        current = accounts.get_user(user_id)
+        if current is None:
+            raise HTTPException(status_code=400, detail="unknown user")
+        losing_admin = current.role == "admin" and current.is_active and (
+            (is_active is False) or (role is not None and role != "admin")
+        )
+        if losing_admin and accounts.count_admins() <= 1:
+            raise HTTPException(
+                status_code=400,
+                detail="cannot disable or demote the last active admin",
+            )
 
     @app.patch("/admin/users/{user_id}")
     def admin_patch_user(
@@ -770,6 +827,9 @@ def create_app(
                 normalize_role(payload.role)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _guard_last_admin(
+            accounts, user_id, role=payload.role, is_active=payload.is_active
+        )
         try:
             user = accounts.update_user(
                 user_id,
@@ -779,6 +839,7 @@ def create_app(
             )
         except (CredentialError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        actor_id, actor_name = _audit_actor(request)
         append_audit(
             audit_dir=audit_dir,
             event="admin_user_patch",
@@ -788,8 +849,47 @@ def create_app(
             prompt=user_id,
             log_prompts=False,
             secrets=secrets,
+            user_id=actor_id,
+            username=actor_name,
         )
         return {"success": True, "data": user.as_dict(), "error": None}
+
+    @app.get("/admin/users/{user_id}/sessions")
+    def admin_list_sessions(user_id: str, request: Request) -> dict[str, Any]:
+        _require_roles(request, OPS_ROLES)
+        accounts = _require_directory()
+        try:
+            rows = accounts.list_sessions(user_id)
+        except CredentialError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "success": True,
+            "data": {"count": len(rows), "sessions": rows},
+            "error": None,
+        }
+
+    @app.delete("/admin/users/{user_id}/sessions")
+    def admin_revoke_sessions(user_id: str, request: Request) -> dict[str, Any]:
+        _require_roles(request, ADMIN_ROLES)
+        accounts = _require_directory()
+        try:
+            revoked = accounts.revoke_user_sessions(user_id)
+        except CredentialError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        actor_id, actor_name = _audit_actor(request)
+        append_audit(
+            audit_dir=audit_dir,
+            event="admin_sessions_revoke",
+            token_fp=getattr(request.state, "token_fp", ""),
+            route="admin",
+            success=True,
+            prompt=user_id,
+            log_prompts=False,
+            secrets=secrets,
+            user_id=actor_id,
+            username=actor_name,
+        )
+        return {"success": True, "data": {"revoked": revoked}, "error": None}
 
     @app.get("/admin/routing")
     def admin_get_routing(request: Request) -> dict[str, Any]:
@@ -800,7 +900,7 @@ def create_app(
     def admin_put_routing(
         request: Request, payload: dict[str, Any] = Body(...)
     ) -> dict[str, Any]:
-        _require_roles(request, OPS_ROLES)
+        _require_roles(request, ADMIN_ROLES)
         try:
             data = runtime.update_routing(
                 payload,
@@ -809,6 +909,7 @@ def create_app(
             )
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        actor_id, actor_name = _audit_actor(request)
         append_audit(
             audit_dir=audit_dir,
             event="admin_routing_put",
@@ -818,12 +919,14 @@ def create_app(
             prompt=None,
             log_prompts=False,
             secrets=secrets,
+            user_id=actor_id,
+            username=actor_name,
         )
         return {"success": True, "data": data, "error": None}
 
     @app.post("/admin/routing/reset")
     def admin_reset_routing(request: Request) -> dict[str, Any]:
-        _require_roles(request, OPS_ROLES)
+        _require_roles(request, ADMIN_ROLES)
         data = runtime.reset_routing(
             directory=directory,
             updated_by=str(getattr(request.state, "user_id", "") or None),
@@ -839,7 +942,7 @@ def create_app(
     def admin_put_host(
         request: Request, payload: dict[str, Any] = Body(...)
     ) -> dict[str, Any]:
-        _require_roles(request, OPS_ROLES)
+        _require_roles(request, ADMIN_ROLES)
         try:
             data = runtime.update_host(
                 payload,
@@ -848,6 +951,7 @@ def create_app(
             )
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        actor_id, actor_name = _audit_actor(request)
         append_audit(
             audit_dir=audit_dir,
             event="admin_host_put",
@@ -857,7 +961,32 @@ def create_app(
             prompt=None,
             log_prompts=False,
             secrets=secrets,
+            user_id=actor_id,
+            username=actor_name,
         )
         return {"success": True, "data": data, "error": None}
+
+    @app.get("/admin/status")
+    def admin_status(request: Request) -> dict[str, Any]:
+        _require_roles(request, OPS_ROLES)
+        payload = status_payload(_settings(), shared_client)
+        return {"success": True, "data": payload, "error": None}
+
+    @app.get("/admin/audit")
+    def admin_audit(
+        request: Request,
+        limit: int = 100,
+        event: str | None = None,
+        user_id: str | None = None,
+    ) -> dict[str, Any]:
+        _require_roles(request, OPS_ROLES)
+        rows = read_audit(
+            audit_dir,
+            limit=limit,
+            event=event,
+            user_id=user_id,
+            log_prompts=_settings().audit_log_prompts,
+        )
+        return {"success": True, "data": rows, "error": None}
 
     return app

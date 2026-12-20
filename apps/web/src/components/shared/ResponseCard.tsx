@@ -10,6 +10,7 @@ import {
   formatTokenUsage,
 } from "@/lib/formatStats";
 import { phaseLabel } from "@/lib/phaseLabel";
+import BrandMark from "@/components/shared/BrandMark";
 import { formatRouteExplain } from "@/lib/routeExplain";
 
 type Props = {
@@ -143,8 +144,8 @@ export default function ResponseCard({
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2 flex-wrap">
-        <div className="w-6 h-6 rounded-full bg-light-primary-soft dark:bg-dark-primary-soft text-light-on-primary-soft dark:text-dark-on-primary-soft flex items-center justify-center shrink-0">
-          <span className="font-label text-label-sm">S</span>
+        <div className="w-6 h-6 rounded-lg bg-brand-navy text-on-brand-navy flex items-center justify-center shrink-0">
+          <BrandMark tone="on-brand" decorative className="h-4 w-4" />
         </div>
         <span className="font-code text-code-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
           {modelLabel}

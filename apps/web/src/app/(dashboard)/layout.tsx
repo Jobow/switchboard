@@ -6,6 +6,7 @@ import AuthScreen from "@/components/apps/chat/AuthScreen";
 import RoutingDialog from "@/components/apps/chat/RoutingDialog";
 import SettingsDialog from "@/components/apps/chat/SettingsDialog";
 import Toast from "@/components/shared/Toast";
+import BrandMark from "@/components/shared/BrandMark";
 import AppRail from "./layout/AppRail";
 
 function Shell({ children }: { children: React.ReactNode }) {
@@ -17,8 +18,8 @@ function Shell({ children }: { children: React.ReactNode }) {
     return (
       <div className="h-dvh grid place-items-center sb-atmosphere">
         <div className="flex flex-col items-center gap-3 text-center px-6 sb-fade-in">
-          <span className="inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-navy text-on-brand-navy font-headline text-xl shadow-lg">
-            S
+          <span className="inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-navy text-on-brand-navy shadow-lg ring-1 ring-white/10">
+            <BrandMark tone="on-brand" decorative className="h-9 w-9" />
           </span>
           <p className="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface tracking-tight">
             Switchboard

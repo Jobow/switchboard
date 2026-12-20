@@ -6,6 +6,7 @@ import { useTheme } from "next-themes";
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "@/context/AppContext";
 import { profileLabel, routeLabel } from "@/lib/api";
+import BrandMark from "@/components/shared/BrandMark";
 
 export default function AppHeader() {
   const { theme, setTheme } = useTheme();
@@ -58,8 +59,8 @@ export default function AppHeader() {
           className="flex items-center gap-2 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary shrink-0"
           aria-label="Switchboard chat"
         >
-          <div className="w-8 h-8 rounded-full bg-brand-navy text-on-brand-navy flex items-center justify-center shrink-0">
-            <span className="font-title text-title-md">S</span>
+          <div className="w-8 h-8 rounded-xl bg-brand-navy text-on-brand-navy flex items-center justify-center shrink-0">
+            <BrandMark tone="on-brand" decorative className="h-5 w-5" />
           </div>
           <span className="font-title text-headline-sm text-light-on-surface dark:text-dark-on-surface hidden xs:inline sm:inline">
             Switchboard

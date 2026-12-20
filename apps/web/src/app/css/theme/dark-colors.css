@@ -32,7 +32,7 @@
   --sidebar-border: var(--color-darkborder);
   --sidebar-ring: var(--color-darklink);
 
-  --color-lightprimary: #00a1ff20;
+  --color-lightprimary: color-mix(in oklab, var(--color-primary) 18%, transparent);
   --color-muted: var(--color-darkmuted);
 
   /* common var for dark&light */

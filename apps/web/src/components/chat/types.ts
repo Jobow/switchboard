@@ -67,6 +67,20 @@ export type StatusPayload = {
   };
 };
 
+export type UserUsageRow = {
+  user_id: string;
+  username: string;
+  requests: number;
+  successes: number;
+  errors: number;
+  error_rate: number;
+  local: number;
+  cloud: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  latency_p50_ms: number | null;
+};
+
 export type MetricsPayload = {
   requests: number;
   successes: number;
@@ -77,4 +91,8 @@ export type MetricsPayload = {
   latency_p50_ms: number | null;
   latency_p95_ms: number | null;
   by_route: Record<string, number>;
+  by_user?: UserUsageRow[];
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  scope?: string;
 };

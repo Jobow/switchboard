@@ -6,6 +6,7 @@ import json
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from switchboard.redact import redact_secrets
 
@@ -27,6 +28,8 @@ def append_audit(
     prompt: str | None = None,
     log_prompts: bool = False,
     secrets: tuple[str, ...] = (),
+    user_id: str = "",
+    username: str = "",
 ) -> Path:
     row: dict = {
         "logged_at": datetime.now(timezone.utc).isoformat(),
@@ -36,6 +39,10 @@ def append_audit(
         "model": model,
         "success": success,
     }
+    if user_id:
+        row["user_id"] = user_id
+    if username:
+        row["username"] = username
     if latency_ms is not None:
         row["latency_ms"] = latency_ms
     if prompt_tokens is not None:
@@ -55,3 +62,42 @@ def append_audit(
         with path.open("a", encoding="utf-8") as handle:
             handle.write(line)
     return path
+
+
+def read_audit(
+    audit_dir: Path | str,
+    *,
+    limit: int = 100,
+    event: str | None = None,
+    user_id: str | None = None,
+    log_prompts: bool = False,
+    max_files: int = 14,
+) -> list[dict[str, Any]]:
+    root = Path(audit_dir)
+    cap = max(1, min(int(limit), 200))
+    if not root.is_dir():
+        return []
+    files = sorted(root.glob("audit-*.jsonl"), reverse=True)[:max_files]
+    rows: list[dict[str, Any]] = []
+    for path in files:
+        with path.open(encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    raw = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(raw, dict):
+                    continue
+                if event and str(raw.get("event") or "") != event:
+                    continue
+                if user_id and str(raw.get("user_id") or "") != user_id:
+                    continue
+                item = dict(raw)
+                if not log_prompts:
+                    item.pop("prompt", None)
+                rows.append(item)
+    rows.sort(key=lambda row: str(row.get("logged_at") or ""), reverse=True)
+    return rows[:cap]

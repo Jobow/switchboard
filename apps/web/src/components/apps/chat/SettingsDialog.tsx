@@ -4,6 +4,7 @@ import { useEffect, useId } from "react";
 import { usePathname } from "next/navigation";
 import { useApp } from "@/context/AppContext";
 import { profileLabel, routeLabel } from "@/lib/api";
+import ColorThemePicker from "@/components/shared/ColorThemePicker";
 
 function Row({
   label,
@@ -98,7 +99,7 @@ export default function SettingsDialog() {
           </button>
         </header>
 
-        <div className="p-6 flex flex-col gap-4">
+        <div className="p-6 flex flex-col gap-4 max-h-[70vh] overflow-y-auto">
           <div className="flex items-center gap-3 p-3 rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant">
             <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-light-primary-soft text-light-on-primary-soft font-headline">
               {(user?.username || "?").slice(0, 1).toUpperCase()}
@@ -110,6 +111,13 @@ export default function SettingsDialog() {
               </p>
             </div>
           </div>
+
+          <section className="flex flex-col gap-2.5">
+            <h3 className="font-label text-label-sm uppercase tracking-wide text-light-on-surface-variant">
+              Appearance &amp; color theme
+            </h3>
+            <ColorThemePicker variant="inline" />
+          </section>
 
           <section className="rounded-lg border border-light-outline-variant dark:border-dark-outline-variant p-4">
             <div className="flex items-center justify-between mb-2">
