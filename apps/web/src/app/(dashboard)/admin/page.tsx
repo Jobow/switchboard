@@ -8,6 +8,7 @@ import CardBox from "@/components/shared/CardBox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { apiFetch, isAdminRole, type AccountUser } from "@/lib/api";
+import { localRuntimeUp } from "@/lib/routeChoice";
 import { formatLatency } from "@/lib/formatStats";
 import { useApp } from "@/context/AppContext";
 
@@ -36,7 +37,7 @@ const QUICK_LINKS: QuickLink[] = [
   },
   {
     title: "Host",
-    description: "Rate limits, concurrency, and audit flags for this host.",
+    description: "Rate limits, upload size, concurrency, and audit flags for this host.",
     href: "/admin/host",
     icon: "solar:server-linear",
     adminOnly: false,
@@ -150,7 +151,8 @@ export default function AdminOverviewPage() {
 
   const activeUsers = users.filter((u) => u.is_active !== false).length;
   const adminCount = users.filter((u) => u.role === "admin").length;
-  const localUp = Boolean(status?.ollama.up);
+  const localUp = localRuntimeUp(status);
+  const unslothUp = Boolean(status?.unsloth?.up);
   const cloudUp = Boolean(status?.cloud.up);
   const p50 = formatLatency(metrics?.latency_p50_ms ?? undefined);
   const healthyApi =
@@ -198,9 +200,11 @@ export default function AdminOverviewPage() {
           tone="primary"
         />
         <StatCard
-          label="Local backend"
+          label="Local"
           value={localUp ? "Up" : "Down"}
-          hint={status?.ollama.model || status?.local_backend || "—"}
+          hint={`Ollama ${status?.ollama.up ? "up" : "down"} · Unsloth ${
+            unslothUp ? "up" : "down"
+          }`}
           icon="solar:cpu-bolt-linear"
           tone={localUp ? "success" : "error"}
         />
@@ -235,7 +239,12 @@ export default function AdminOverviewPage() {
             Jump into a configuration area. Operators can view; admins can mutate.
           </p>
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            {QUICK_LINKS.map((link) => (
+            {QUICK_LINKS.map((link) => {
+              const description =
+                link.href === "/admin/users" && !canAdmin
+                  ? "View accounts, roles, and sessions. Only admins can mutate."
+                  : link.description;
+              return (
               <Link
                 key={link.href}
                 href={link.href}
@@ -255,10 +264,11 @@ export default function AdminOverviewPage() {
                   {link.title}
                 </h6>
                 <p className="mt-1 text-xs text-darklink leading-relaxed">
-                  {link.description}
+                  {description}
                 </p>
               </Link>
-            ))}
+              );
+            })}
           </div>
         </CardBox>
 
@@ -282,7 +292,13 @@ export default function AdminOverviewPage() {
             <div className="flex items-center justify-between gap-3">
               <span className="text-sm text-darklink">Ollama</span>
               <span className="text-xs font-medium text-dark dark:text-white truncate max-w-[150px]">
-                {status?.ollama.detail || (localUp ? "ok" : "down")}
+                {status?.ollama.detail || (status?.ollama.up ? "ok" : "down")}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm text-darklink">Unsloth</span>
+              <span className="text-xs font-medium text-dark dark:text-white truncate max-w-[150px]">
+                {status?.unsloth?.detail || (unslothUp ? "ok" : "down")}
               </span>
             </div>
             <div className="flex items-center justify-between gap-3">

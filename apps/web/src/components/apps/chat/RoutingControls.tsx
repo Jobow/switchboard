@@ -10,10 +10,17 @@ import {
 } from "@/lib/api";
 import {
   ADVANCED_MAX_TOKENS,
+  applyReplyLength,
   applyRoutingPreset,
   matchRoutingPreset,
+  REPLY_LENGTH_OPTIONS,
+  replyLengthFromTokens,
+  tokensForReplyLength,
   type RoutingPresetId,
 } from "@/lib/routingPresets";
+import { applyProfileDefaults, markSamplingOverride } from "@/lib/sampling";
+import { routeHealth } from "@/lib/routeChoice";
+import { useApp } from "@/context/AppContext";
 
 export const ROUTE_OPTIONS: {
   value: RouteChoice;
@@ -23,15 +30,21 @@ export const ROUTE_OPTIONS: {
 }[] = [
   {
     value: "auto",
-    label: "Auto (local+cloud)",
+    label: "Auto",
     icon: "hub",
     hint: "Prefer local. Escalate to cloud when the prompt needs it.",
   },
   {
     value: "ollama",
-    label: "Local",
+    label: "Local · Ollama",
     icon: "dns",
-    hint: "Local model only. Nothing leaves this host.",
+    hint: "Force the Ollama runtime. Nothing leaves this host.",
+  },
+  {
+    value: "unsloth",
+    label: "Local · Unsloth",
+    icon: "memory",
+    hint: "Force the Unsloth runtime. Nothing leaves this host.",
   },
   {
     value: "cloud",
@@ -61,8 +74,6 @@ type Props = {
   busy?: boolean;
   layout?: Layout;
   onChange: (next: RoutingSettings) => void;
-  /** When true, route/profile changes call onChange immediately (panel live-save). */
-  compactSelects?: boolean;
 };
 
 export default function RoutingControls({
@@ -70,11 +81,14 @@ export default function RoutingControls({
   busy = false,
   layout = "panel",
   onChange,
-  compactSelects = false,
 }: Props) {
+  const { status } = useApp();
+  const liveProfiles = status?.profiles;
+  const activeLength = replyLengthFromTokens(value.max_completion_tokens);
   const [advancedOpen, setAdvancedOpen] = useState(
-    value.max_completion_tokens > ADVANCED_MAX_TOKENS / 2 &&
-      value.max_completion_tokens > 256,
+    () =>
+      value.max_completion_tokens !==
+      tokensForReplyLength(replyLengthFromTokens(value.max_completion_tokens)),
   );
   const activePreset = matchRoutingPreset(value);
   const isDialog = layout === "dialog";
@@ -107,64 +121,46 @@ export default function RoutingControls({
         </div>
       </div>
 
-      {compactSelects ? (
-        <div className="flex flex-col gap-3">
-          <label className="flex flex-col gap-1">
-            <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-              Model routing
-            </span>
-            <select
-              value={value.route}
-              disabled={busy}
-              className="w-full px-3 py-1.5 rounded-md bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-code text-code-sm focus:outline-none focus:border-light-primary dark:focus:border-dark-primary"
-              onChange={(event) => {
-                const route = event.target.value as RouteChoice;
-                onChange({ ...value, route });
-              }}
-            >
-              {ROUTE_OPTIONS.map((route) => (
-                <option key={route.value} value={route.value}>
-                  {route.label}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="flex flex-col gap-1">
-            <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-              Answer style
-            </span>
-            <select
-              value={value.profile}
-              disabled={busy}
-              className="w-full px-3 py-1.5 rounded-md bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-md focus:outline-none focus:border-light-primary dark:focus:border-dark-primary"
-              onChange={(event) => {
-                const profile = event.target.value as ProfileChoice;
-                onChange({ ...value, profile });
-              }}
-            >
-              {PROFILE_OPTIONS.map((profile) => (
-                <option key={profile.value} value={profile.value}>
-                  {profile.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      ) : (
-        <>
-          <fieldset className="flex flex-col gap-2">
-            <legend className="font-label text-label-md mb-1">Where it runs</legend>
-            <div className="grid grid-cols-1 gap-2">
-              {ROUTE_OPTIONS.map((item) => {
+      <fieldset className="flex flex-col gap-3">
+        <legend className="font-label text-label-md mb-1">Where it runs</legend>
+        {(
+          [
+            {
+              title: "Auto",
+              hint: "Prefer local, then escalate to cloud.",
+              routes: ["auto"] as RouteChoice[],
+            },
+            {
+              title: "Local",
+              hint: "Stays on this host.",
+              routes: ["ollama", "unsloth"] as RouteChoice[],
+            },
+            {
+              title: "Cloud",
+              hint: "Leaves this host.",
+              routes: ["cloud"] as RouteChoice[],
+            },
+          ] as const
+        ).map((group) => (
+          <div key={group.title} className="flex flex-col gap-2">
+            <p className="font-label text-label-sm uppercase text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              {group.title}
+              <span className="ml-2 normal-case font-body text-body-sm">
+                {group.hint}
+              </span>
+            </p>
+            {ROUTE_OPTIONS.filter((item) => group.routes.includes(item.value)).map(
+              (item) => {
                 const selected = value.route === item.value;
+                const health = routeHealth(status, item.value);
                 return (
                   <button
                     key={item.value}
                     type="button"
                     disabled={busy}
+                    aria-pressed={selected}
                     onClick={() => onChange({ ...value, route: item.value })}
-                    className={`text-left rounded-lg border px-3 py-3 flex gap-3 transition-colors disabled:opacity-50 ${
+                    className={`text-left rounded-lg border px-3 py-2.5 flex gap-3 transition-colors disabled:opacity-50 ${
                       selected
                         ? "border-light-primary bg-light-primary-soft text-light-on-primary-soft dark:border-dark-primary dark:bg-dark-primary-soft dark:text-dark-on-primary-soft"
                         : "border-light-outline-variant dark:border-dark-outline-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
@@ -176,9 +172,24 @@ export default function RoutingControls({
                     >
                       {item.icon}
                     </span>
-                    <span>
-                      <span className="font-label text-label-lg block">
-                        {routeLabel(item.value)}
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center justify-between gap-2">
+                        <span className="font-label text-label-lg">
+                          {routeLabel(item.value)}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 font-label text-label-sm ${
+                            health.up ? "text-success" : "text-warning"
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              health.up ? "bg-success" : "bg-warning"
+                            }`}
+                            aria-hidden
+                          />
+                          {health.label}
+                        </span>
                       </span>
                       <span className="font-body text-body-sm opacity-80">
                         {item.hint}
@@ -186,39 +197,47 @@ export default function RoutingControls({
                     </span>
                   </button>
                 );
-              })}
-            </div>
-          </fieldset>
+              },
+            )}
+          </div>
+        ))}
+      </fieldset>
 
-          <fieldset className="flex flex-col gap-2">
-            <legend className="font-label text-label-md mb-1">Answer style</legend>
-            <div className="grid grid-cols-3 gap-2">
-              {PROFILE_OPTIONS.map((item) => {
-                const selected = value.profile === item.value;
-                return (
-                  <button
-                    key={item.value}
-                    type="button"
-                    disabled={busy}
-                    title={item.hint}
-                    onClick={() => onChange({ ...value, profile: item.value })}
-                    className={`rounded-full px-3 py-2 font-label text-label-md border transition-colors disabled:opacity-50 ${
-                      selected
-                        ? "border-transparent bg-light-primary-container text-light-on-primary-container dark:bg-dark-primary-container dark:text-dark-on-primary-container"
-                        : "border-light-outline-variant text-light-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-                    }`}
-                  >
-                    {profileLabel(item.value)}
-                  </button>
-                );
-              })}
-            </div>
-            <p className="font-body text-body-sm text-light-on-surface-variant">
-              {PROFILE_OPTIONS.find((item) => item.value === value.profile)?.hint}
-            </p>
-          </fieldset>
-        </>
-      )}
+      <fieldset className="flex flex-col gap-2">
+        <legend className="font-label text-label-md mb-1">Answer style</legend>
+        <div className="grid grid-cols-3 gap-2">
+          {PROFILE_OPTIONS.map((item) => {
+            const selected = value.profile === item.value;
+            return (
+              <button
+                key={item.value}
+                type="button"
+                disabled={busy}
+                title={item.hint}
+                aria-pressed={selected}
+                onClick={() =>
+                  onChange(
+                    applyProfileDefaults(
+                      { ...value, profile: item.value },
+                      liveProfiles,
+                    ),
+                  )
+                }
+                className={`rounded-full px-3 py-2 font-label text-label-md border transition-colors disabled:opacity-50 ${
+                  selected
+                    ? "border-transparent bg-light-primary-container text-light-on-primary-container dark:bg-dark-primary-container dark:text-dark-on-primary-container"
+                    : "border-light-outline-variant text-light-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                }`}
+              >
+                {profileLabel(item.value)}
+              </button>
+            );
+          })}
+        </div>
+        <p className="font-body text-body-sm text-light-on-surface-variant">
+          {PROFILE_OPTIONS.find((item) => item.value === value.profile)?.hint}
+        </p>
+      </fieldset>
 
       <div
         className={`flex flex-col gap-3 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant ${
@@ -243,15 +262,24 @@ export default function RoutingControls({
             disabled={busy}
             className="w-full accent-light-primary-container"
             onChange={(event) =>
-              onChange({ ...value, temperature: Number(event.target.value) })
+              onChange(
+                markSamplingOverride({
+                  ...value,
+                  temperature: Number(event.target.value),
+                }),
+              )
             }
           />
         </label>
 
-        <div className="flex flex-col gap-1">
+        <fieldset className="flex flex-col gap-2">
+          <legend className="sr-only">Reply length</legend>
           <div className="flex items-center justify-between gap-2">
-            <span className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">
-              Max tokens
+            <span
+              className="font-label text-label-md text-light-on-surface dark:text-dark-on-surface"
+              aria-hidden
+            >
+              Reply length
             </span>
             <button
               type="button"
@@ -261,32 +289,67 @@ export default function RoutingControls({
               {advancedOpen ? "Hide advanced" : "Advanced"}
             </button>
           </div>
-          <span className="font-code text-code-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            {value.max_completion_tokens}
-          </span>
+          <div className="grid grid-cols-3 gap-2">
+            {REPLY_LENGTH_OPTIONS.map((item) => {
+              const selected = activeLength === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={busy}
+                  title={item.hint}
+                  aria-pressed={selected}
+                  onClick={() => {
+                    setAdvancedOpen(false);
+                    onChange(applyReplyLength(value, item.id));
+                  }}
+                  className={`rounded-full px-3 py-2 font-label text-label-md border transition-colors disabled:opacity-50 ${
+                    selected
+                      ? "border-transparent bg-light-primary-container text-light-on-primary-container dark:bg-dark-primary-container dark:text-dark-on-primary-container"
+                      : "border-light-outline-variant text-light-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            {
+              REPLY_LENGTH_OPTIONS.find((item) => item.id === activeLength)
+                ?.hint
+            }
+          </p>
           {advancedOpen ? (
-            <input
-              type="range"
-              min={32}
-              max={ADVANCED_MAX_TOKENS}
-              step={32}
-              value={Math.min(value.max_completion_tokens, ADVANCED_MAX_TOKENS)}
-              disabled={busy}
-              className="w-full accent-light-primary-container"
-              onChange={(event) =>
-                onChange({
-                  ...value,
-                  max_completion_tokens: Number(event.target.value),
-                })
-              }
-            />
-          ) : (
-            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Presets stay GPU-safe. Open Advanced to raise the cap (max{" "}
-              {ADVANCED_MAX_TOKENS}).
-            </p>
-          )}
-        </div>
+            <label className="flex flex-col gap-1 pt-1">
+              <div className="flex items-center justify-between">
+                <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Exact token cap
+                </span>
+                <span className="font-code text-code-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  {value.max_completion_tokens}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={32}
+                max={ADVANCED_MAX_TOKENS}
+                step={32}
+                value={Math.min(value.max_completion_tokens, ADVANCED_MAX_TOKENS)}
+                disabled={busy}
+                className="w-full accent-light-primary-container"
+                onChange={(event) =>
+                  onChange(
+                    markSamplingOverride({
+                      ...value,
+                      max_completion_tokens: Number(event.target.value),
+                    }),
+                  )
+                }
+              />
+            </label>
+          ) : null}
+        </fieldset>
       </div>
     </div>
   );

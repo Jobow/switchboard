@@ -71,7 +71,6 @@ describe("snapshotOf", () => {
 describe("restartSnapshot", () => {
   it("changes when a restart-required Unsloth field changes", () => {
     const base = {
-      local_backend: "ollama",
       unsloth: { hf_model: "unsloth/Qwen2.5-3B-Instruct", load_in_4bit: true, max_seq_length: 1024 },
     };
     expect(restartSnapshot(base)).not.toBe(
@@ -86,7 +85,12 @@ describe("restartSnapshot", () => {
       unsloth: { model: "qwen2.5:3b", hf_model: "unsloth/Qwen2.5-3B-Instruct" },
     };
     expect(restartSnapshot(base)).toBe(
-      restartSnapshot({ ...base, ollama: { model: "other" }, unsloth: { ...base.unsloth, model: "other" } }),
+      restartSnapshot({
+        ...base,
+        local_backend: "unsloth",
+        ollama: { model: "other" },
+        unsloth: { ...base.unsloth, model: "other" },
+      }),
     );
   });
 });

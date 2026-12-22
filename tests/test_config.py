@@ -37,6 +37,9 @@ def test_load_committed_config_defaults_to_ollama() -> None:
     assert config.status_timeout_s == 8
     assert config.route_deadline_s == 240
     assert config.local_ttft_s == 35
+    assert config.context.max_input_tokens_local == 2048
+    assert config.context.retrieve_k_cloud == 8
+    assert config.context.embed_model == "nomic-embed-text"
 
 
 def test_cloud_key_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:

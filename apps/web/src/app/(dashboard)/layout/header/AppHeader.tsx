@@ -6,6 +6,7 @@ import { useTheme } from "next-themes";
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "@/context/AppContext";
 import { profileLabel, routeLabel } from "@/lib/api";
+import { localRuntimeUp } from "@/lib/routeChoice";
 import BrandMark from "@/components/shared/BrandMark";
 
 export default function AppHeader() {
@@ -21,7 +22,7 @@ export default function AppHeader() {
     setParamsPanelOpen,
   } = useApp();
 
-  const localUp = Boolean(status?.ollama.up);
+  const localUp = localRuntimeUp(status);
   const cloudUp = Boolean(status?.cloud.up);
   const onChat = pathname === "/";
   const onUsage = pathname.startsWith("/usage");
@@ -29,10 +30,7 @@ export default function AppHeader() {
   const menuRef = useRef<HTMLDivElement>(null);
 
   function openRouting() {
-    if (onChat) {
-      setParamsPanelOpen(true);
-      return;
-    }
+    setParamsPanelOpen(false);
     setRoutingOpen(true);
   }
 

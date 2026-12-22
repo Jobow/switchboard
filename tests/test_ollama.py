@@ -146,6 +146,7 @@ def test_chat_sends_num_predict_and_system_message() -> None:
     assert result.response == "ok"
     assert seen["payload"]["options"]["num_predict"] == 128
     assert seen["payload"]["options"]["num_ctx"] == 512
+    assert seen["payload"]["options"]["repeat_penalty"] >= 1.1
     assert seen["payload"]["keep_alive"] == ollama.OLLAMA_KEEP_ALIVE
     assert seen["payload"]["messages"][0] == {
         "role": "system",

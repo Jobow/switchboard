@@ -44,6 +44,7 @@ class RouteResult:
     score: int | None = None
     threshold: int | None = None
     reasons: tuple[str, ...] = ()
+    context: dict[str, object] | None = None
 
     def explain_dict(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -54,6 +55,8 @@ class RouteResult:
         }
         if self.escalation_skipped:
             payload["escalation_skipped"] = self.escalation_skipped
+        if self.context:
+            payload["context"] = dict(self.context)
         return payload
 
     def as_dict(self) -> dict[str, str | int | float | bool | None | list[str]]:

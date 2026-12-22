@@ -14,6 +14,8 @@ import {
   type AccountUser,
   type RoutingSettings,
 } from "@/lib/api";
+import { asRouting, localRuntimeUp } from "@/lib/routeChoice";
+import { applyProfileDefaults } from "@/lib/sampling";
 import type { MetricsPayload, StatusPayload } from "@/components/chat/types";
 import { ToastProvider } from "@/context/ToastContext";
 
@@ -40,24 +42,6 @@ type AppContextValue = {
 };
 
 const AppContext = createContext<AppContextValue | null>(null);
-
-function asRouting(raw: Partial<RoutingSettings> | undefined): RoutingSettings {
-  const route = raw?.route;
-  const profile = raw?.profile;
-  return {
-    route: route === "ollama" || route === "cloud" || route === "auto" ? route : "auto",
-    profile:
-      profile === "code" || profile === "concise" || profile === "chat"
-        ? profile
-        : "chat",
-    temperature:
-      typeof raw?.temperature === "number" ? raw.temperature : DEFAULT_ROUTING.temperature,
-    max_completion_tokens:
-      typeof raw?.max_completion_tokens === "number"
-        ? raw.max_completion_tokens
-        : DEFAULT_ROUTING.max_completion_tokens,
-  };
-}
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AccountUser | null>(null);
@@ -88,7 +72,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const payload = body.data as StatusPayload;
         setStatus(payload);
         setStatusLabel(
-          payload.ollama.up
+          localRuntimeUp(payload)
             ? payload.cloud.up
               ? "local+cloud"
               : "local"
@@ -96,6 +80,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               ? "cloud"
               : "down",
         );
+        setRouting((current) => applyProfileDefaults(current, payload.profiles));
       }
       if (metricsRes.ok) {
         const body = await metricsRes.json();

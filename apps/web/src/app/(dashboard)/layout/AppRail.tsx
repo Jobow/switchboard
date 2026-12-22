@@ -4,7 +4,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTheme } from "next-themes";
 import { useApp } from "@/context/AppContext";
-import { isOpsRole } from "@/lib/api";
+import { isOpsRole, routeLabel } from "@/lib/api";
+import { localRuntimeUp } from "@/lib/routeChoice";
 import { cn } from "@/lib/utils";
 import ColorThemePicker from "@/components/shared/ColorThemePicker";
 import BrandMark from "@/components/shared/BrandMark";
@@ -16,6 +17,9 @@ type RailItemProps = {
   active?: boolean;
   onClick?: () => void;
   tone?: "default" | "brand";
+  tooltip?: string;
+  ariaLabel?: string;
+  hasPopup?: "dialog";
 };
 
 function RailItem({
@@ -25,6 +29,9 @@ function RailItem({
   active,
   onClick,
   tone = "default",
+  tooltip,
+  ariaLabel,
+  hasPopup,
 }: RailItemProps) {
   const className = cn(
     "group relative flex flex-col items-center justify-center gap-1 w-14 h-14 rounded-2xl transition-all duration-200",
@@ -44,21 +51,28 @@ function RailItem({
         {label}
       </span>
       <span className="pointer-events-none absolute left-full ml-3 px-2 py-1 rounded-md bg-brand-navy text-on-brand-navy font-label text-label-sm opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150 whitespace-nowrap z-50 shadow-lg border border-white/10">
-        {label}
+        {tooltip || label}
       </span>
     </>
   );
 
   if (href) {
     return (
-      <Link href={href} aria-label={label} aria-current={active ? "page" : undefined} className={className}>
+      <Link href={href} aria-label={ariaLabel || label} aria-current={active ? "page" : undefined} className={className}>
         {body}
       </Link>
     );
   }
 
   return (
-    <button type="button" aria-label={label} onClick={onClick} className={className}>
+    <button
+      type="button"
+      aria-label={ariaLabel || label}
+      aria-haspopup={hasPopup}
+      aria-expanded={hasPopup ? Boolean(active) : undefined}
+      onClick={onClick}
+      className={className}
+    >
       {body}
     </button>
   );
@@ -71,6 +85,8 @@ export default function AppRail() {
     statusLabel,
     user,
     status,
+    routing,
+    routingOpen,
     setSettingsOpen,
     setRoutingOpen,
     setParamsPanelOpen,
@@ -85,10 +101,7 @@ export default function AppRail() {
     statusLabel === "signed out";
 
   function openRouting() {
-    if (onChat) {
-      setParamsPanelOpen(true);
-      return;
-    }
+    setParamsPanelOpen(false);
     setRoutingOpen(true);
   }
 
@@ -127,6 +140,10 @@ export default function AppRail() {
           <RailItem
             label="Route"
             icon="alt_route"
+            active={routingOpen}
+            tooltip={`Route · ${routeLabel(routing.route)}`}
+            ariaLabel={`Change routing, currently ${routeLabel(routing.route)}`}
+            hasPopup="dialog"
             onClick={openRouting}
           />
           {showAdmin ? (
@@ -164,7 +181,7 @@ export default function AppRail() {
           </span>
         </button>
         <p className="sr-only">
-          Status {statusLabel}. Local {status?.ollama.up ? "up" : "down"}. Cloud{" "}
+          Status {statusLabel}. Local {localRuntimeUp(status) ? "up" : "down"}. Cloud{" "}
           {status?.cloud.up ? "up" : "down"}.
         </p>
       </div>

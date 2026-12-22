@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useApp } from "@/context/AppContext";
 import { isOpsRole, profileLabel, routeLabel } from "@/lib/api";
+import { routeDisplayLabel } from "@/lib/routeChoice";
 import { formatLatency } from "@/lib/formatStats";
+import { replyLengthLabel } from "@/lib/routingPresets";
 
 function Metric({
   label,
@@ -154,6 +156,7 @@ export default function UsageDashboard() {
             <button
               type="button"
               onClick={() => setRoutingOpen(true)}
+              aria-haspopup="dialog"
               className="px-4 py-2 rounded-xl border border-light-outline-variant/70 dark:border-dark-outline-variant/70 bg-light-surface/80 dark:bg-dark-surface/60 font-label text-label-md hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary/50"
             >
               Routing
@@ -197,11 +200,11 @@ export default function UsageDashboard() {
             label="Local"
             value={localTotal.toLocaleString()}
             hint={
-              status?.ollama.up
-                ? status.ollama.model
+              status?.ollama.up || status?.unsloth?.up
+                ? `Ollama ${status.ollama.model} · Unsloth ${status.unsloth?.model || "—"}`
                 : "Local host offline"
             }
-            accent={status?.ollama.up ? "ok" : "warn"}
+            accent={status?.ollama.up || status?.unsloth?.up ? "ok" : "warn"}
           />
           <Metric
             label="Cloud"
@@ -235,7 +238,7 @@ export default function UsageDashboard() {
                   return (
                     <li key={route} className="flex flex-col gap-1.5">
                       <div className="flex items-center justify-between">
-                        <span className="font-label text-label-md capitalize">{route}</span>
+                        <span className="font-label text-label-md">{routeDisplayLabel(route)}</span>
                         <span className="font-code text-code-sm tabular-nums text-light-on-surface-variant">
                           {count.toLocaleString()}
                         </span>
@@ -268,7 +271,7 @@ export default function UsageDashboard() {
               </p>
               <p className="font-code text-code-sm text-light-on-surface-variant mt-1">
                 temp {routing.temperature.toFixed(1)} ·{" "}
-                {routing.max_completion_tokens.toLocaleString()} tokens
+                {replyLengthLabel(routing.max_completion_tokens)}
               </p>
             </div>
             <div className="grid grid-cols-2 gap-3 pt-3 border-t border-light-outline-variant/50 dark:border-dark-outline-variant/50">
@@ -276,16 +279,16 @@ export default function UsageDashboard() {
                 <p className="font-label text-label-sm uppercase text-light-on-surface-variant">
                   Local
                 </p>
-                <p className="font-code text-code-sm mt-1 truncate" title={status?.ollama.model || undefined}>
-                  {status?.ollama.model || "—"}
+                <p className="font-code text-code-sm mt-1 truncate" title={`Ollama ${status?.ollama.model || "—"} · Unsloth ${status?.unsloth?.model || "—"}`}>
+                  Ollama {status?.ollama.model || "—"} · Unsloth {status?.unsloth?.model || "—"}
                 </p>
                 <p
                   className={`font-label text-label-sm mt-1 inline-flex items-center gap-1.5 ${
-                    status?.ollama.up ? "text-success" : "text-warning"
+                    status?.ollama.up || status?.unsloth?.up ? "text-success" : "text-warning"
                   }`}
                 >
-                  <span className={`h-1.5 w-1.5 rounded-full ${status?.ollama.up ? "bg-success" : "bg-warning"}`} aria-hidden />
-                  {status?.ollama.up ? "Online" : "Offline"}
+                  <span className={`h-1.5 w-1.5 rounded-full ${status?.ollama.up || status?.unsloth?.up ? "bg-success" : "bg-warning"}`} aria-hidden />
+                  {status?.ollama.up || status?.unsloth?.up ? "Online" : "Offline"}
                 </p>
               </div>
               <div className="min-w-0">

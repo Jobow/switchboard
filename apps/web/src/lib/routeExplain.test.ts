@@ -13,7 +13,7 @@ describe("formatRouteExplain", () => {
         threshold: 4,
         reasons: ["code_fence", "cues"],
       }),
-    ).toBe("Why: cloud — code fence + cues (score 8 ≥ 4)");
+    ).toBe("Why: Cloud — code fence + cues (score 8 ≥ 4)");
     expect(
       formatRouteExplain({
         chosen: "ollama",
@@ -21,7 +21,7 @@ describe("formatRouteExplain", () => {
         threshold: 4,
         reasons: ["history"],
       }),
-    ).toBe("Why: ollama — history (score 1 < 4)");
+    ).toBe("Why: Local · Ollama — history (score 1 < 4)");
   });
 
   it("includes escalation skipped", () => {
@@ -33,7 +33,38 @@ describe("formatRouteExplain", () => {
         reasons: ["length"],
         escalation_skipped: "cloud",
       }),
-    ).toContain("skipped cloud");
+    ).toContain("skipped Cloud");
+  });
+
+  it("omits misleading score for forced routes", () => {
+    const label = formatRouteExplain({
+      chosen: "cloud",
+      score: 0,
+      threshold: 4,
+      reasons: ["forced"],
+      context: { tokens_used: 900, budget: 20000, docs_included: 2 },
+    });
+    expect(label).toContain("forced");
+    expect(label).toContain("docs 2");
+    expect(label).not.toContain("score 0");
+  });
+
+  it("includes context packing details", () => {
+    expect(
+      formatRouteExplain({
+        chosen: "ollama",
+        score: 2,
+        threshold: 4,
+        reasons: ["attachments"],
+        context: {
+          tokens_used: 400,
+          budget: 1408,
+          dropped_turns: 3,
+          docs_included: 2,
+          summary_included: true,
+        },
+      }),
+    ).toContain("ctx 400/1408");
   });
 
   it("returns null when empty", () => {

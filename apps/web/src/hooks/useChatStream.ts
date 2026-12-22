@@ -5,6 +5,7 @@ import type { Dispatch, SetStateAction } from "react";
 import type { ChatMessage } from "@/components/chat/types";
 import type { RoutingSettings, RouteChoice } from "@/lib/api";
 import { getApiBase } from "@/lib/api";
+import { chatSamplingPayload } from "@/lib/sampling";
 import { normalizePhase } from "@/lib/phaseLabel";
 import { estimateCompletionTokens } from "@/lib/routeExplain";
 import { readSse } from "@/lib/sse";
@@ -60,11 +61,20 @@ export function useChatStream({
       assistantId: string,
       threadId: string,
       routeOverride?: RouteChoice,
+      samplingOverride?: { max_completion_tokens: number },
     ) => {
       const controller = new AbortController();
       abortRef.current = controller;
       setWaiting(true);
       const route = routeOverride || routing.route;
+      const sampling = samplingOverride
+        ? {
+            temperature: routing.temperature,
+            max_completion_tokens: samplingOverride.max_completion_tokens,
+          }
+        : chatSamplingPayload(routing);
+      const maxCompletionTokens =
+        sampling.max_completion_tokens ?? routing.max_completion_tokens;
 
       const armIdle = () => {
         clearIdleTimer();
@@ -99,8 +109,17 @@ export function useChatStream({
           body: JSON.stringify({
             route,
             profile: routing.profile,
-            temperature: routing.temperature,
-            max_completion_tokens: routing.max_completion_tokens,
+            ...sampling,
+            thread_id: threadId,
+            attachment_ids: (() => {
+              const lastUser = [...history]
+                .reverse()
+                .find((item) => item.role === "user");
+              const ids = (lastUser?.meta?.attachments || [])
+                .map((file) => file.id)
+                .filter((id): id is string => Boolean(id));
+              return ids.length > 0 ? ids : undefined;
+            })(),
             messages: history
               .filter((item) => item.content.trim().length > 0)
               .map(({ role, content }) => ({ role, content })),
@@ -237,6 +256,7 @@ export function useChatStream({
                       phase: undefined,
                       waitMs: undefined,
                       meta: {
+                        ...message.meta,
                         route: event.route || metaRoute,
                         model: event.model || metaModel,
                         prompt_tokens: event.prompt_tokens,
@@ -248,8 +268,17 @@ export function useChatStream({
                         profile: routing.profile,
                         fallback: event.fallback,
                         failed_side: event.failed_side,
-                        explain: event.explain || message.meta?.explain,
+                        explain: (() => {
+                          const incoming = event.explain || message.meta?.explain;
+                          if (!incoming) return message.meta?.explain;
+                          const priorContext = message.meta?.explain?.context;
+                          if (priorContext && !incoming.context) {
+                            return { ...incoming, context: priorContext };
+                          }
+                          return incoming;
+                        })(),
                         tokens_estimated: false,
+                        max_completion_tokens: maxCompletionTokens,
                       },
                     }
                   : message,

@@ -18,10 +18,12 @@ from switchboard.system_prompt import SYSTEM_PROMPT
 # Must be int -1 (string "-1" is rejected by Ollama as a bad duration).
 OLLAMA_KEEP_ALIVE: int | str = -1
 OLLAMA_NUM_CTX_MIN = 512
-OLLAMA_NUM_CTX_MAX = 2048
+OLLAMA_NUM_CTX_MAX = 4096
 # Back-compat alias used by tests / callers that expect a single default.
-OLLAMA_NUM_CTX = 1024
+OLLAMA_NUM_CTX = 2048
 OLLAMA_CONNECT_TIMEOUT_S = 10.0
+# Small local models otherwise loop the same CV sentence until num_predict.
+OLLAMA_REPEAT_PENALTY = 1.18
 
 
 def _url(base_url: str, path: str) -> str:
@@ -43,7 +45,7 @@ def _estimate_num_ctx(
     chars = sum(len(str(item.get("content") or "")) for item in messages)
     # ~4 chars/token plus reply budget and a small template cushion.
     need = (chars // 4) + int(max_completion_tokens) + 64
-    for size in (512, 1024, 2048):
+    for size in (512, 1024, 2048, 4096):
         if need <= size:
             return max(OLLAMA_NUM_CTX_MIN, size)
     return OLLAMA_NUM_CTX_MAX
@@ -60,6 +62,7 @@ def _chat_options(
         "num_ctx": _estimate_num_ctx(
             messages, max_completion_tokens=max_completion_tokens
         ),
+        "repeat_penalty": OLLAMA_REPEAT_PENALTY,
     }
     if temperature is not None:
         options["temperature"] = temperature
@@ -232,6 +235,53 @@ def chat_stream(
                 continue
             raise ClientError(f"ollama chat failed: {exc}") from exc
     raise ClientError(f"ollama chat failed: {last_exc}") from last_exc
+
+
+def embed(
+    client: httpx.Client,
+    *,
+    base_url: str,
+    model: str,
+    texts: list[str],
+    timeout: float = 60.0,
+) -> list[list[float]]:
+    """Embed one or more texts via Ollama /api/embed. Empty texts yield []."""
+    cleaned = [str(item or "") for item in texts]
+    if not cleaned:
+        return []
+    # Ollama accepts a single string or an array under "input".
+    payload: dict[str, Any] = {
+        "model": model,
+        "input": cleaned if len(cleaned) > 1 else cleaned[0],
+    }
+    url = _url(base_url, "/api/embed")
+    try:
+        response = client.post(url, json=payload, timeout=_request_timeout(timeout))
+        response.raise_for_status()
+        data = response.json()
+    except httpx.HTTPError as exc:
+        raise ClientError(f"ollama embed failed: {exc}") from exc
+    except ValueError as exc:
+        raise ClientError("ollama embed returned invalid JSON") from exc
+    vectors = data.get("embeddings") if isinstance(data, dict) else None
+    if not isinstance(vectors, list):
+        # Older Ollama used singular "embedding" for one input.
+        single = data.get("embedding") if isinstance(data, dict) else None
+        if isinstance(single, list) and all(isinstance(x, (int, float)) for x in single):
+            return [[float(x) for x in single] for _ in cleaned]
+        raise ClientError("ollama embed returned no embeddings")
+    out: list[list[float]] = []
+    for item in vectors:
+        if isinstance(item, list) and all(isinstance(x, (int, float)) for x in item):
+            out.append([float(x) for x in item])
+        else:
+            out.append([])
+    if len(out) == 1 and len(cleaned) > 1:
+        # Some builds return one vector for batched input; replicate empties.
+        return out + [[] for _ in range(len(cleaned) - 1)]
+    while len(out) < len(cleaned):
+        out.append([])
+    return out[: len(cleaned)]
 
 
 def list_models(client: httpx.Client, *, base_url: str, timeout: float = 10.0) -> list[str]:

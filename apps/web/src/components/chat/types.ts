@@ -1,10 +1,23 @@
-export type RouteChoice = "auto" | "ollama" | "cloud";
+export type RouteChoice = "auto" | "ollama" | "unsloth" | "cloud";
 export type ProfileChoice = "chat" | "code" | "concise";
 
 export type ChatRole = "user" | "assistant";
 
 export type MessageAttachment = {
+  id?: string;
   filename: string;
+};
+
+export type ContextExplain = {
+  tokens_used?: number;
+  budget?: number;
+  reply_reserved?: number;
+  dropped_turns?: number;
+  summary_included?: boolean;
+  docs_included?: number;
+  docs_truncated?: number;
+  target?: string;
+  attachment_ids?: string[];
 };
 
 export type RouteExplain = {
@@ -13,6 +26,7 @@ export type RouteExplain = {
   threshold?: number;
   reasons?: string[];
   escalation_skipped?: string | null;
+  context?: ContextExplain;
 };
 
 export type MessageMeta = {
@@ -26,8 +40,14 @@ export type MessageMeta = {
   fallback?: boolean;
   failed_side?: string | null;
   attachments?: MessageAttachment[];
+  /** User asked for a downloadable document on this turn. */
+  document?: boolean;
+  /** Export type chosen for a document turn. */
+  document_format?: "md" | "pdf" | "docx" | "html" | "txt";
   explain?: RouteExplain;
   tokens_estimated?: boolean;
+  /** Cap used for this reply; used to detect cut-short replies. */
+  max_completion_tokens?: number;
 };
 
 export type StreamPhase = "routing" | "thinking" | "generating" | "writing";
@@ -52,6 +72,8 @@ export type ThreadSummary = {
   created_at: string;
   updated_at: string;
   route?: string;
+  summary_text?: string;
+  summary_up_to_seq?: number;
 };
 
 export type StatusPayload = {
@@ -59,12 +81,18 @@ export type StatusPayload = {
   local_backend: string;
   local_first: boolean;
   ollama: { up: boolean; model: string; models: string[]; detail: string };
+  unsloth?: { up: boolean; model: string; detail: string };
+  profiles?: Record<
+    string,
+    { temperature: number; max_completion_tokens: number }
+  >;
   cloud: {
     up: boolean;
     model: string;
     configured: boolean;
     detail: string;
   };
+  uploads?: { max_bytes?: number };
 };
 
 export type UserUsageRow = {

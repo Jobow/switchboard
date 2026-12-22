@@ -14,7 +14,13 @@ from typing import Any, Iterator
 import pymysql
 from pymysql.cursors import DictCursor
 
-from switchboard.directory import SESSION_DAYS, AccountUser, AttachmentRow, UserSettings
+from switchboard.directory import (
+    SESSION_DAYS,
+    AccountUser,
+    AttachmentRow,
+    DocumentChunkRow,
+    UserSettings,
+)
 from switchboard.passwords import (
     CredentialError,
     hash_password,
@@ -25,7 +31,7 @@ from switchboard.passwords import (
     verify_password,
 )
 from switchboard.roles import normalize_role
-from switchboard.store import MessageRow, ThreadRow
+from switchboard.store import MessageRow, ThreadRow, recovered_message_order
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -52,7 +58,8 @@ CREATE TABLE IF NOT EXISTS user_settings (
     route VARCHAR(16) NOT NULL,
     profile VARCHAR(16) NOT NULL,
     temperature DOUBLE NOT NULL,
-    max_completion_tokens INT NOT NULL
+    max_completion_tokens INT NOT NULL,
+    sampling_override TINYINT(1) NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS host_settings (
@@ -69,6 +76,8 @@ CREATE TABLE IF NOT EXISTS threads (
     route VARCHAR(32) NOT NULL DEFAULT '',
     created_at VARCHAR(40) NOT NULL,
     updated_at VARCHAR(40) NOT NULL,
+    summary_text MEDIUMTEXT NOT NULL,
+    summary_up_to_seq INT NOT NULL DEFAULT 0,
     INDEX idx_threads_user (user_id, updated_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -79,6 +88,7 @@ CREATE TABLE IF NOT EXISTS messages (
     content MEDIUMTEXT NOT NULL,
     meta_json TEXT NOT NULL,
     created_at VARCHAR(40) NOT NULL,
+    seq INT NOT NULL DEFAULT 0,
     INDEX idx_messages_thread (thread_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -88,8 +98,26 @@ CREATE TABLE IF NOT EXISTS attachments (
     thread_id VARCHAR(36) NOT NULL,
     filename VARCHAR(255) NOT NULL,
     excerpt MEDIUMTEXT NOT NULL,
+    content_text MEDIUMTEXT NOT NULL,
+    sha256 CHAR(64) NOT NULL DEFAULT '',
+    mime VARCHAR(128) NOT NULL DEFAULT '',
+    byte_size INT NOT NULL DEFAULT 0,
+    chunk_count INT NOT NULL DEFAULT 0,
     created_at VARCHAR(40) NOT NULL,
     INDEX idx_attachments_thread (thread_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS document_chunks (
+    id VARCHAR(36) PRIMARY KEY,
+    user_id VARCHAR(36) NOT NULL,
+    thread_id VARCHAR(36) NOT NULL,
+    attachment_id VARCHAR(36) NOT NULL,
+    chunk_index INT NOT NULL,
+    text MEDIUMTEXT NOT NULL,
+    token_estimate INT NOT NULL DEFAULT 0,
+    embedding_json MEDIUMTEXT NOT NULL,
+    INDEX idx_chunks_attachment (attachment_id, chunk_index),
+    INDEX idx_chunks_thread (thread_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 """
 
@@ -98,6 +126,15 @@ _MIGRATIONS = (
     "ALTER TABLE users ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1",
     "ALTER TABLE users ADD COLUMN created_by VARCHAR(36) NULL",
     "ALTER TABLE users ADD COLUMN last_login_at VARCHAR(40) NULL",
+    "ALTER TABLE user_settings ADD COLUMN sampling_override TINYINT(1) NOT NULL DEFAULT 0",
+    "ALTER TABLE messages ADD COLUMN seq INT NOT NULL DEFAULT 0",
+    "ALTER TABLE threads ADD COLUMN summary_text MEDIUMTEXT NULL",
+    "ALTER TABLE threads ADD COLUMN summary_up_to_seq INT NOT NULL DEFAULT 0",
+    "ALTER TABLE attachments ADD COLUMN content_text MEDIUMTEXT NULL",
+    "ALTER TABLE attachments ADD COLUMN sha256 CHAR(64) NOT NULL DEFAULT ''",
+    "ALTER TABLE attachments ADD COLUMN mime VARCHAR(128) NOT NULL DEFAULT ''",
+    "ALTER TABLE attachments ADD COLUMN byte_size INT NOT NULL DEFAULT 0",
+    "ALTER TABLE attachments ADD COLUMN chunk_count INT NOT NULL DEFAULT 0",
 )
 
 
@@ -172,6 +209,15 @@ class MariaDirectory:
                             "UPDATE users SET role='admin' WHERE id=%s",
                             (first["id"],),
                         )
+                try:
+                    cur.execute(
+                        "CREATE INDEX idx_messages_thread_seq "
+                        "ON messages (thread_id, seq)"
+                    )
+                except pymysql.err.OperationalError as exc:
+                    if not (exc.args and exc.args[0] in {1061, 1060}):
+                        raise
+                self._backfill_message_seq(cur)
 
     def create_user(
         self,
@@ -263,6 +309,13 @@ class MariaDirectory:
             ),
             token,
         )
+
+    def ping(self) -> bool:
+        """Raise if MariaDB cannot answer a trivial query."""
+        with self._lock, self._db() as conn, conn.cursor() as cur:
+            cur.execute("SELECT 1")
+            cur.fetchone()
+        return True
 
     def user_for_token(self, token: str) -> AccountUser | None:
         if not token:
@@ -457,7 +510,7 @@ class MariaDirectory:
     def settings_for(self, user_id: str) -> UserSettings:
         with self._lock, self._db() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT route, profile, temperature, max_completion_tokens "
+                "SELECT route, profile, temperature, max_completion_tokens, sampling_override "
                 "FROM user_settings WHERE user_id = %s",
                 (user_id,),
             )
@@ -469,18 +522,20 @@ class MariaDirectory:
             profile=row["profile"],
             temperature=float(row["temperature"]),
             max_completion_tokens=int(row["max_completion_tokens"]),
+            sampling_override=bool(int(row.get("sampling_override") or 0)),
         )
 
     def save_settings(self, user_id: str, settings: UserSettings) -> UserSettings:
         with self._lock, self._db() as conn, conn.cursor() as cur:
             cur.execute(
                 "UPDATE user_settings SET route=%s, profile=%s, temperature=%s, "
-                "max_completion_tokens=%s WHERE user_id=%s",
+                "max_completion_tokens=%s, sampling_override=%s WHERE user_id=%s",
                 (
                     settings.route,
                     settings.profile,
                     settings.temperature,
                     settings.max_completion_tokens,
+                    1 if settings.sampling_override else 0,
                     user_id,
                 ),
             )
@@ -491,7 +546,8 @@ class MariaDirectory:
     def list_threads(self, user_id: str) -> list[ThreadRow]:
         with self._lock, self._db() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT id, title, route, created_at, updated_at FROM threads "
+                "SELECT id, title, route, created_at, updated_at, "
+                "summary_text, summary_up_to_seq FROM threads "
                 "WHERE user_id = %s ORDER BY updated_at DESC",
                 (user_id,),
             )
@@ -508,8 +564,9 @@ class MariaDirectory:
         )
         with self._lock, self._db() as conn, conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO threads (id, user_id, title, route, created_at, updated_at) "
-                "VALUES (%s, %s, %s, '', %s, %s)",
+                "INSERT INTO threads (id, user_id, title, route, created_at, updated_at, "
+                "summary_text, summary_up_to_seq) "
+                "VALUES (%s, %s, %s, '', %s, %s, '', 0)",
                 (row.id, user_id, row.title, now, now),
             )
         return row
@@ -517,7 +574,8 @@ class MariaDirectory:
     def get_thread(self, user_id: str, thread_id: str) -> ThreadRow | None:
         with self._lock, self._db() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT id, title, route, created_at, updated_at FROM threads "
+                "SELECT id, title, route, created_at, updated_at, "
+                "summary_text, summary_up_to_seq FROM threads "
                 "WHERE id = %s AND user_id = %s",
                 (thread_id, user_id),
             )
@@ -541,6 +599,10 @@ class MariaDirectory:
             return False
         with self._lock, self._db() as conn, conn.cursor() as cur:
             cur.execute(
+                "DELETE FROM document_chunks WHERE thread_id=%s AND user_id=%s",
+                (thread_id, user_id),
+            )
+            cur.execute(
                 "DELETE FROM attachments WHERE thread_id=%s AND user_id=%s",
                 (thread_id, user_id),
             )
@@ -557,7 +619,7 @@ class MariaDirectory:
         with self._lock, self._db() as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT id, thread_id, role, content, meta_json, created_at "
-                "FROM messages WHERE thread_id=%s ORDER BY created_at ASC",
+                "FROM messages WHERE thread_id=%s ORDER BY seq ASC, created_at ASC",
                 (thread_id,),
             )
             rows = cur.fetchall()
@@ -583,7 +645,7 @@ class MariaDirectory:
             try:
                 with conn.cursor() as cur:
                     cur.execute("DELETE FROM messages WHERE thread_id=%s", (thread_id,))
-                    for item in messages:
+                    for index, item in enumerate(messages, start=1):
                         role = str(item.get("role", "user"))
                         content = str(item.get("content", ""))
                         meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
@@ -600,8 +662,8 @@ class MariaDirectory:
                             created_at=now,
                         )
                         cur.execute(
-                            "INSERT INTO messages (id, thread_id, role, content, meta_json, created_at) "
-                            "VALUES (%s, %s, %s, %s, %s, %s)",
+                            "INSERT INTO messages (id, thread_id, role, content, meta_json, created_at, seq) "
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
                             (
                                 row.id,
                                 thread_id,
@@ -609,6 +671,7 @@ class MariaDirectory:
                                 content,
                                 json.dumps(meta, ensure_ascii=False),
                                 now,
+                                index,
                             ),
                         )
                         saved.append(row)
@@ -629,23 +692,200 @@ class MariaDirectory:
         *,
         filename: str,
         excerpt: str,
+        content_text: str = "",
+        sha256: str = "",
+        mime: str = "",
+        byte_size: int = 0,
+        chunks: list[dict[str, Any]] | None = None,
     ) -> AttachmentRow | None:
         if self.get_thread(user_id, thread_id) is None:
             return None
+        attachment_id = str(uuid.uuid4())
+        chunk_payloads = list(chunks or [])
         row = AttachmentRow(
-            id=str(uuid.uuid4()),
+            id=attachment_id,
             thread_id=thread_id,
             filename=filename,
             excerpt=excerpt,
             created_at=_iso(),
+            content_text=content_text,
+            sha256=sha256,
+            mime=mime,
+            byte_size=byte_size,
+            chunk_count=len(chunk_payloads),
         )
+        with self._lock, self._db() as conn:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO attachments (id, user_id, thread_id, filename, excerpt, "
+                        "content_text, sha256, mime, byte_size, chunk_count, created_at) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                        (
+                            row.id,
+                            user_id,
+                            thread_id,
+                            filename,
+                            excerpt,
+                            content_text,
+                            sha256,
+                            mime,
+                            byte_size,
+                            row.chunk_count,
+                            row.created_at,
+                        ),
+                    )
+                    for item in chunk_payloads:
+                        cur.execute(
+                            "INSERT INTO document_chunks (id, user_id, thread_id, attachment_id, "
+                            "chunk_index, text, token_estimate, embedding_json) "
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                            (
+                                str(item.get("id") or uuid.uuid4()),
+                                user_id,
+                                thread_id,
+                                attachment_id,
+                                int(item.get("chunk_index") or 0),
+                                str(item.get("text") or ""),
+                                int(item.get("token_estimate") or 0),
+                                json.dumps(list(item.get("embedding") or [])),
+                            ),
+                        )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return row
+
+    def list_attachments(
+        self, user_id: str, thread_id: str
+    ) -> list[AttachmentRow] | None:
+        if self.get_thread(user_id, thread_id) is None:
+            return None
         with self._lock, self._db() as conn, conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO attachments (id, user_id, thread_id, filename, excerpt, created_at) "
-                "VALUES (%s, %s, %s, %s, %s, %s)",
-                (row.id, user_id, thread_id, filename, excerpt, row.created_at),
+                "SELECT id, thread_id, filename, excerpt, content_text, sha256, mime, "
+                "byte_size, chunk_count, created_at FROM attachments "
+                "WHERE thread_id=%s AND user_id=%s ORDER BY created_at ASC",
+                (thread_id, user_id),
             )
-        return row
+            rows = cur.fetchall()
+        return [_attachment(row) for row in rows]
+
+    def get_attachment(
+        self, user_id: str, thread_id: str, attachment_id: str
+    ) -> AttachmentRow | None:
+        if self.get_thread(user_id, thread_id) is None:
+            return None
+        with self._lock, self._db() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id, thread_id, filename, excerpt, content_text, sha256, mime, "
+                "byte_size, chunk_count, created_at FROM attachments "
+                "WHERE id=%s AND thread_id=%s AND user_id=%s",
+                (attachment_id, thread_id, user_id),
+            )
+            row = cur.fetchone()
+        return None if row is None else _attachment(row)
+
+    def list_chunks_for_attachments(
+        self,
+        user_id: str,
+        thread_id: str,
+        attachment_ids: list[str] | None = None,
+    ) -> list[DocumentChunkRow] | None:
+        if self.get_thread(user_id, thread_id) is None:
+            return None
+        with self._lock, self._db() as conn, conn.cursor() as cur:
+            if attachment_ids is None:
+                cur.execute(
+                    "SELECT c.id, c.attachment_id, c.thread_id, c.chunk_index, c.text, "
+                    "c.token_estimate, c.embedding_json, a.filename "
+                    "FROM document_chunks c "
+                    "JOIN attachments a ON a.id = c.attachment_id "
+                    "WHERE c.thread_id=%s AND c.user_id=%s "
+                    "ORDER BY c.attachment_id ASC, c.chunk_index ASC",
+                    (thread_id, user_id),
+                )
+            elif not attachment_ids:
+                return []
+            else:
+                placeholders = ",".join(["%s"] * len(attachment_ids))
+                cur.execute(
+                    f"SELECT c.id, c.attachment_id, c.thread_id, c.chunk_index, c.text, "
+                    f"c.token_estimate, c.embedding_json, a.filename "
+                    f"FROM document_chunks c "
+                    f"JOIN attachments a ON a.id = c.attachment_id "
+                    f"WHERE c.thread_id=%s AND c.user_id=%s "
+                    f"AND c.attachment_id IN ({placeholders}) "
+                    f"ORDER BY c.attachment_id ASC, c.chunk_index ASC",
+                    (thread_id, user_id, *attachment_ids),
+                )
+            rows = cur.fetchall()
+        return [_chunk(row) for row in rows]
+
+    def update_thread_summary(
+        self,
+        user_id: str,
+        thread_id: str,
+        *,
+        summary_text: str,
+        summary_up_to_seq: int,
+    ) -> ThreadRow | None:
+        now = _iso()
+        with self._lock, self._db() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE threads SET summary_text=%s, summary_up_to_seq=%s, updated_at=%s "
+                "WHERE id=%s AND user_id=%s",
+                (summary_text, int(summary_up_to_seq), now, thread_id, user_id),
+            )
+            if cur.rowcount == 0:
+                return None
+        return self.get_thread(user_id, thread_id)
+
+    def replace_attachment_chunks(
+        self,
+        user_id: str,
+        thread_id: str,
+        attachment_id: str,
+        chunks: list[dict[str, Any]],
+    ) -> AttachmentRow | None:
+        current = self.get_attachment(user_id, thread_id, attachment_id)
+        if current is None:
+            return None
+        with self._lock, self._db() as conn:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "DELETE FROM document_chunks WHERE attachment_id=%s "
+                        "AND thread_id=%s AND user_id=%s",
+                        (attachment_id, thread_id, user_id),
+                    )
+                    for item in chunks:
+                        cur.execute(
+                            "INSERT INTO document_chunks (id, user_id, thread_id, attachment_id, "
+                            "chunk_index, text, token_estimate, embedding_json) "
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                            (
+                                str(item.get("id") or uuid.uuid4()),
+                                user_id,
+                                thread_id,
+                                attachment_id,
+                                int(item.get("chunk_index") or 0),
+                                str(item.get("text") or ""),
+                                int(item.get("token_estimate") or 0),
+                                json.dumps(list(item.get("embedding") or [])),
+                            ),
+                        )
+                    cur.execute(
+                        "UPDATE attachments SET chunk_count=%s "
+                        "WHERE id=%s AND thread_id=%s AND user_id=%s",
+                        (len(chunks), attachment_id, thread_id, user_id),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return self.get_attachment(user_id, thread_id, attachment_id)
 
     def _open_session(self, user_id: str) -> str:
         token = new_session_token()
@@ -657,6 +897,30 @@ class MariaDirectory:
             )
         return token
 
+    def _backfill_message_seq(self, cur: Any) -> None:
+        cur.execute(
+            "SELECT thread_id FROM messages GROUP BY thread_id "
+            "HAVING MIN(seq) = 0"
+        )
+        thread_ids = [str(row["thread_id"]) for row in cur.fetchall()]
+        for thread_id in thread_ids:
+            cur.execute(
+                "SELECT id, role, created_at FROM messages WHERE thread_id=%s",
+                (thread_id,),
+            )
+            rows = list(cur.fetchall())
+            cur.execute("START TRANSACTION")
+            try:
+                for index, row in enumerate(recovered_message_order(rows), start=1):
+                    cur.execute(
+                        "UPDATE messages SET seq=%s WHERE id=%s",
+                        (index, row["id"]),
+                    )
+                cur.execute("COMMIT")
+            except Exception:
+                cur.execute("ROLLBACK")
+                raise
+
 
 def _thread(row: dict[str, Any]) -> ThreadRow:
     return ThreadRow(
@@ -665,6 +929,43 @@ def _thread(row: dict[str, Any]) -> ThreadRow:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         route=row.get("route") or "",
+        summary_text=str(row.get("summary_text") or ""),
+        summary_up_to_seq=int(row.get("summary_up_to_seq") or 0),
+    )
+
+
+def _attachment(row: dict[str, Any]) -> AttachmentRow:
+    return AttachmentRow(
+        id=row["id"],
+        thread_id=row["thread_id"],
+        filename=row["filename"],
+        excerpt=row.get("excerpt") or "",
+        created_at=row["created_at"],
+        content_text=str(row.get("content_text") or ""),
+        sha256=str(row.get("sha256") or ""),
+        mime=str(row.get("mime") or ""),
+        byte_size=int(row.get("byte_size") or 0),
+        chunk_count=int(row.get("chunk_count") or 0),
+    )
+
+
+def _chunk(row: dict[str, Any]) -> DocumentChunkRow:
+    raw = row.get("embedding_json") or "[]"
+    try:
+        embedding = json.loads(raw) if isinstance(raw, str) else list(raw)
+    except json.JSONDecodeError:
+        embedding = []
+    if not isinstance(embedding, list):
+        embedding = []
+    return DocumentChunkRow(
+        id=row["id"],
+        attachment_id=row["attachment_id"],
+        thread_id=row["thread_id"],
+        chunk_index=int(row.get("chunk_index") or 0),
+        text=str(row.get("text") or ""),
+        token_estimate=int(row.get("token_estimate") or 0),
+        embedding=[float(x) for x in embedding],
+        filename=str(row.get("filename") or ""),
     )
 
 

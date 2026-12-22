@@ -40,6 +40,7 @@ import {
   type DirectoryRoleFilter,
   type DirectoryStatusFilter,
 } from "@/lib/adminUsers";
+import { adminErrorMessage } from "@/lib/adminErrors";
 import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
 
@@ -63,16 +64,21 @@ export default function AdminUsersPage() {
   const [resetTarget, setResetTarget] = useState<AccountUser | null>(null);
   const [resetPassword, setResetPassword] = useState("");
   const canMutate = isAdminRole(me?.role);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const res = await apiFetch("/admin/users", token);
-    if (!res.ok) return;
+    if (!res.ok) {
+      setLoadError(await adminErrorMessage(res, "Could not load users."));
+      return;
+    }
     const body = await res.json();
     const rows = (body.data || []) as AccountUser[];
     setUsers(rows);
     setSessionCounts(
       Object.fromEntries(rows.map((row) => [row.id, Number(row.session_count || 0)])),
     );
+    setLoadError(null);
   }, [token]);
 
   useEffect(() => {
@@ -191,6 +197,11 @@ export default function AdminUsersPage() {
       />
 
       <div className="flex flex-col gap-6 min-w-0">
+        {loadError ? (
+          <p className="rounded-xl border border-error/40 bg-lighterror/40 px-4 py-3 text-sm text-error">
+            {loadError}
+          </p>
+        ) : null}
         {canMutate ? (
           <CardBox className="border border-border/60 min-w-0">
             <h5 className="card-title">Create user</h5>

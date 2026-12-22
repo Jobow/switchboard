@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import type { ThreadSummary } from "@/components/chat/types";
+import { routeDisplayLabel } from "@/lib/routeChoice";
 import { cn } from "@/lib/utils";
 
 type Props = {
@@ -28,7 +29,7 @@ function relativeTime(iso: string): string {
 }
 
 function routeDotClass(route?: string): string {
-  if (route === "ollama" || route === "local") return "bg-success";
+  if (route === "ollama" || route === "unsloth" || route === "local") return "bg-success";
   if (route === "cloud") return "bg-light-secondary dark:bg-dark-secondary";
   return "bg-light-primary dark:bg-dark-primary";
 }
@@ -130,7 +131,7 @@ export default function ThreadSidebar({
                         aria-hidden
                       />
                       <span className="font-label text-label-sm opacity-80 truncate">
-                        {thread.route || "auto"}
+                        {routeDisplayLabel(thread.route || "auto")}
                       </span>
                     </span>
                     <span className="font-label text-label-sm opacity-70 shrink-0">

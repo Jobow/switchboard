@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useId, useState } from "react";
+import { FormEvent, useEffect, useId, useRef, useState } from "react";
 import { useApp } from "@/context/AppContext";
 import type { RoutingSettings } from "@/lib/api";
 import RoutingControls from "./RoutingControls";
@@ -30,11 +30,19 @@ export default function RoutingDialog() {
   const [busy, setBusy] = useState(false);
   const titleId = useId();
   const descId = useId();
+  const formRef = useRef<HTMLFormElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    if (!routingOpen) return;
+    if (!routingOpen) {
+      previousFocus.current?.focus();
+      previousFocus.current = null;
+      return;
+    }
+    previousFocus.current = document.activeElement as HTMLElement | null;
     setDraft(routing);
     setError(null);
+    formRef.current?.focus();
     function onKey(event: KeyboardEvent) {
       if (event.key === "Escape") setRoutingOpen(false);
     }
@@ -64,12 +72,14 @@ export default function RoutingDialog() {
       }}
     >
       <form
+        ref={formRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={descId}
         onSubmit={onSubmit}
-        className="w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-xl text-light-on-surface dark:text-dark-on-surface"
+        className="w-full max-w-xl max-h-[90dvh] overflow-y-auto rounded-xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-xl text-light-on-surface dark:text-dark-on-surface"
       >
         <header className="sticky top-0 z-10 flex items-start justify-between gap-3 px-6 py-4 border-b border-light-outline-variant dark:border-dark-outline-variant bg-light-surface dark:bg-dark-surface">
           <div>
@@ -80,7 +90,8 @@ export default function RoutingDialog() {
               id={descId}
               className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-1"
             >
-              Saved for your account and applied to every message.
+              Choose Auto, a local runtime, or cloud. Saved for your account and
+              applied to every message.
             </p>
           </div>
           <button
@@ -94,11 +105,11 @@ export default function RoutingDialog() {
         </header>
 
         <div className="p-6 flex flex-col gap-5">
-          <section className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-3 flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-label text-label-sm uppercase text-light-on-surface-variant">
-                  Local model
+                  Ollama
                 </span>
                 <StatusPill
                   up={Boolean(status?.ollama.up)}
@@ -107,6 +118,20 @@ export default function RoutingDialog() {
               </div>
               <span className="font-code text-code-md">
                 {status?.ollama.model || "unavailable"}
+              </span>
+            </div>
+            <div className="rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-3 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-label text-label-sm uppercase text-light-on-surface-variant">
+                  Unsloth
+                </span>
+                <StatusPill
+                  up={Boolean(status?.unsloth?.up)}
+                  label={status?.unsloth?.up ? "Online" : "Offline"}
+                />
+              </div>
+              <span className="font-code text-code-md">
+                {status?.unsloth?.model || "unavailable"}
               </span>
             </div>
             <div className="rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low p-3 flex flex-col gap-2">

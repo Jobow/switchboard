@@ -29,6 +29,23 @@ class ProfileConfig:
 
 
 @dataclass(frozen=True)
+class ContextConfig:
+    """Budgets and retrieval knobs for production context packing."""
+
+    max_input_tokens_local: int = 2048
+    max_input_tokens_cloud: int = 24000
+    recent_turns: int = 12
+    summary_trigger_tokens: int = 1200
+    chunk_tokens: int = 400
+    chunk_overlap_tokens: int = 40
+    retrieve_k_local: int = 4
+    retrieve_k_cloud: int = 8
+    embed_model: str = "nomic-embed-text"
+    preview_chars: int = 400
+    max_content_chars: int = 200_000
+
+
+@dataclass(frozen=True)
 class SwitchboardConfig:
     local_backend: str
     ollama_base_url: str
@@ -67,6 +84,8 @@ class SwitchboardConfig:
     audit_dir: str
     audit_log_prompts: bool
     profiles: dict[str, ProfileConfig]
+    context: ContextConfig = field(default_factory=ContextConfig)
+    max_upload_bytes: int = 512 * 1024
 
     @property
     def cloud_configured(self) -> bool:
@@ -208,6 +227,12 @@ def load_config(path: Path | str | None = None) -> SwitchboardConfig:
     concurrency = (
         data.get("concurrency") if isinstance(data.get("concurrency"), dict) else {}
     )
+    context_table = (
+        data.get("context") if isinstance(data.get("context"), dict) else {}
+    )
+    uploads_table = (
+        data.get("uploads") if isinstance(data.get("uploads"), dict) else {}
+    )
 
     cues = policy.get("cues")
     if not isinstance(cues, list) or not all(isinstance(item, str) and item for item in cues):
@@ -232,12 +257,15 @@ def load_config(path: Path | str | None = None) -> SwitchboardConfig:
     ollama_base = os.environ.get("SWITCHBOARD_OLLAMA_BASE_URL", "").strip() or _require_str(
         ollama, "base_url", "ollama"
     )
+    unsloth_base = os.environ.get("SWITCHBOARD_UNSLOTH_BASE_URL", "").strip() or _require_str(
+        unsloth, "base_url", "unsloth"
+    )
 
     return SwitchboardConfig(
         local_backend=backend,
         ollama_base_url=ollama_base,
         ollama_model=_require_str(ollama, "model", "ollama"),
-        unsloth_base_url=_require_str(unsloth, "base_url", "unsloth"),
+        unsloth_base_url=unsloth_base,
         unsloth_model=_require_str(unsloth, "model", "unsloth"),
         unsloth_hf_model=_optional_str(
             unsloth, "hf_model", "unsloth", "unsloth/Qwen2.5-3B-Instruct"
@@ -295,4 +323,55 @@ def load_config(path: Path | str | None = None) -> SwitchboardConfig:
         audit_dir=_optional_str(audit, "dir", "audit", "data/audit"),
         audit_log_prompts=_optional_bool(audit, "log_prompts", "audit", False),
         profiles=_load_profiles(data),
+        context=ContextConfig(
+            max_input_tokens_local=_optional_positive_int(
+                context_table, "max_input_tokens_local", "context", 2048
+            ),
+            max_input_tokens_cloud=_optional_positive_int(
+                context_table, "max_input_tokens_cloud", "context", 24000
+            ),
+            recent_turns=_optional_positive_int(
+                context_table, "recent_turns", "context", 12
+            ),
+            summary_trigger_tokens=_optional_positive_int(
+                context_table, "summary_trigger_tokens", "context", 1200
+            ),
+            chunk_tokens=_optional_positive_int(
+                context_table, "chunk_tokens", "context", 400
+            ),
+            chunk_overlap_tokens=_optional_nonneg_int(
+                context_table, "chunk_overlap_tokens", "context", 40
+            ),
+            retrieve_k_local=_optional_positive_int(
+                context_table, "retrieve_k_local", "context", 4
+            ),
+            retrieve_k_cloud=_optional_positive_int(
+                context_table, "retrieve_k_cloud", "context", 8
+            ),
+            embed_model=_optional_str(
+                context_table, "embed_model", "context", "nomic-embed-text"
+            ),
+            preview_chars=_optional_positive_int(
+                context_table, "preview_chars", "context", 400
+            ),
+            max_content_chars=_optional_positive_int(
+                context_table, "max_content_chars", "context", 200_000
+            ),
+        ),
+        max_upload_bytes=_load_max_upload_bytes(uploads_table),
     )
+
+
+def _load_max_upload_bytes(uploads_table: dict) -> int:
+    from switchboard.uploads import (
+        DEFAULT_MAX_UPLOAD_BYTES,
+        validate_max_upload_bytes,
+    )
+
+    raw = _optional_positive_int(
+        uploads_table, "max_bytes", "uploads", DEFAULT_MAX_UPLOAD_BYTES
+    )
+    try:
+        return validate_max_upload_bytes(raw)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc

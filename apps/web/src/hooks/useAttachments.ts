@@ -4,6 +4,7 @@ import { useCallback, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import {
   ATTACH_MAX_BYTES,
+  attachLimitMessage,
   isAllowedAttachmentName,
 } from "@/lib/attachments";
 
@@ -18,12 +19,14 @@ type UseAttachmentsArgs = {
   token: string;
   ensureThread: () => Promise<string | null>;
   onToast: (message: string) => void;
+  maxBytes?: number;
 };
 
 export function useAttachments({
   token,
   ensureThread,
   onToast,
+  maxBytes = ATTACH_MAX_BYTES,
 }: UseAttachmentsArgs) {
   const [attachments, setAttachments] = useState<PendingFile[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -42,8 +45,8 @@ export function useAttachments({
         );
         return;
       }
-      if (file.size > ATTACH_MAX_BYTES) {
-        onToast("Files must be 512 KB or smaller.");
+      if (file.size > maxBytes) {
+        onToast(attachLimitMessage(maxBytes));
         return;
       }
       if (
@@ -97,7 +100,7 @@ export function useAttachments({
         setUploading(false);
       }
     },
-    [attachments, ensureThread, onToast, token],
+    [attachments, ensureThread, maxBytes, onToast, token],
   );
 
   return {

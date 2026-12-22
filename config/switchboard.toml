@@ -83,3 +83,22 @@ temperature = 0.2
 system_prompt = "Answer in as few words as possible while remaining correct."
 max_completion_tokens = 64
 temperature = 0.2
+
+# Local-first context packing / retrieval (Ollama embeddings).
+[context]
+# Align with Ollama num_ctx headroom; packer still caps reply share so docs fit.
+max_input_tokens_local = 2048
+max_input_tokens_cloud = 24000
+recent_turns = 8
+summary_trigger_tokens = 1200
+chunk_tokens = 350
+chunk_overlap_tokens = 40
+retrieve_k_local = 4
+retrieve_k_cloud = 8
+embed_model = "nomic-embed-text"
+preview_chars = 400
+max_content_chars = 200000
+
+# Chat attachment size. Admins can override this from Host settings.
+[uploads]
+max_bytes = 524288

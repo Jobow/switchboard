@@ -27,12 +27,12 @@ Validated on modest laptop GPUs (e.g. 4 GB VRAM) with a small Qwen GGUF for resp
 
 | Area | What you get |
 | --- | --- |
-| **Routing** | `auto` policy with score/reasons explainability, or forced **Local** / **Cloud**; local↔cloud fallback; wall-clock route deadline |
+| **Routing** | `auto` policy with score/reasons explainability, or forced **Ollama** / **Unsloth** / **Cloud**; local↔cloud fallback; wall-clock route deadline |
 | **Profiles** | `chat` / `code` / `concise` — system prompt, temperature, token caps |
 | **Streaming** | SSE phases (`status`, `thinking`, `token`, `done`) with Time / Tokens in the UI |
 | **CLI** | `switchboard` / `sb` — `doctor`, `once`, `batch`, `chat`, `serve`, `local stop`, `models register` |
 | **API** | `POST /route`, SSE `/route/stream`, `/status`, `/metrics`, threads, attachments; `POST /auth/register` returns `403` (signup closed) |
-| **UI** | Sign-in, multi-turn streaming, attachments (text/code/PDF), routing controls with explain chip, force-cloud, usage mix bars |
+| **UI** | Sign-in, multi-turn streaming, attachments (text/code/PDF), document generation with Word, PDF, Markdown, HTML, and text download, routing controls with explain chip, force-cloud, usage mix bars |
 | **Admin** | `/admin` for `admin` / `operator`: users, routing, host, per-account usage, audit. Operators view; only admins mutate. Public signup is closed |
 | **Team safety** | Bearer tokens and/or session cookies, RBAC, rate limit, audit logs (prompts off by default), secret redaction |
 | **Unsloth path** | Separate venv, serve on `:8008`, GGUF export → register with Ollama |
@@ -55,7 +55,7 @@ Validated on modest laptop GPUs (e.g. 4 GB VRAM) with a small Qwen GGUF for resp
                                │    │                                 │
                                │ MariaDB (accounts) / SQLite fallback │
                                └──────────────────────────────────────┘
-  * One GPU holder at a time — unload Ollama before starting Unsloth.
+  * Both local runtimes may be configured. Auto uses `local_backend`; chat can force Ollama or Unsloth. Keep `local_inflight = 1` unless the host can run two generations.
 ```
 
 ---
@@ -121,7 +121,8 @@ Defaults today:
 
 | Backend | Config | Example |
 | --- | --- | --- |
-| **Local** | `[ollama].model` | `qwen2.5:1.5b-hybrid` |
+| **Ollama** | `[ollama].model` | `qwen2.5:1.5b-hybrid` |
+| **Unsloth** | `[unsloth].model` | `qwen2.5:3b` |
 | **Cloud** | `[cloud].model` | `gemini-3.5-flash-lite` (OpenAI-compatible Gemini URL) |
 
 Copy `.env.example` → `.env`. **Never commit `.env`.**
@@ -133,8 +134,9 @@ Copy `.env.example` → `.env`. **Never commit `.env`.**
 | `SWITCHBOARD_DB_*` | MariaDB for UI login and per-user threads |
 | `SWITCHBOARD_BOOTSTRAP_ADMIN` | One-time `username:password` when no admin exists; remove or rotate after first boot |
 | `SWITCHBOARD_OLLAMA_BASE_URL` | Optional override (Compose uses `host.docker.internal:11434`) |
+| `SWITCHBOARD_UNSLOTH_BASE_URL` | Optional override (Compose uses `host.docker.internal:8008`) |
 
-Leave the cloud key empty to keep prompts local-only. Without `SWITCHBOARD_DB_NAME` (and a reachable DB), UI auth returns `503`; CLI and bearer `POST /route` still work. Public signup is disabled: admins create UI accounts. Operators can open Admin and read settings, usage, and audit; only admins can change users, routing, or host, reset passwords, or revoke sessions. Bearer API tokens stay at operator level. Members see only their own usage on `/usage` and `/metrics`. If a database already has users but no admin, the earliest account is promoted to admin so the host is not locked out. The last active admin cannot be disabled or demoted.
+Leave the cloud key empty to keep prompts local-only. Without `SWITCHBOARD_DB_NAME` (and a reachable DB), UI auth returns `503`; CLI and bearer `POST /route` still work. Public signup is disabled: admins create UI accounts. Operators can open Admin and read settings, usage, and audit; only admins can change users, routing, or host, reset passwords, or revoke sessions. Password reset and disable revoke that user's sessions. `POST /auth/login` is rate-limited by client IP. `GET /health` is process-up; `GET /ready` checks MariaDB when configured and requires at least one local runtime. Auto uses `local_backend`; chat can force Ollama or Unsloth. Chat sampling follows live profile defaults unless the member sets a custom override. Bearer API tokens stay at operator level. Members see only their own usage on `/usage` and `/metrics`. If a database already has users but no admin, the earliest account is promoted to admin so the host is not locked out. The last active admin cannot be disabled or demoted.
 
 ---
 

@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  ATTACH_MAX_BYTES,
+  attachLimitMessage,
   guessPasteLanguage,
   isAllowedAttachmentName,
   maybeFencePastedCode,
+  resolveAttachMaxBytes,
 } from "./attachments";
 
 describe("isAllowedAttachmentName", () => {
@@ -37,6 +40,30 @@ describe("maybeFencePastedCode", () => {
   it("does not double-fence already fenced code", () => {
     const text = "```py\nprint(1)\n```";
     expect(maybeFencePastedCode(text)).toBe(text);
+  });
+});
+
+describe("resolveAttachMaxBytes", () => {
+  it("uses the host status limit when present", () => {
+    expect(resolveAttachMaxBytes({ uploads: { max_bytes: 2_097_152 } })).toBe(
+      2_097_152,
+    );
+  });
+
+  it("falls back to the default cap", () => {
+    expect(resolveAttachMaxBytes(null)).toBe(ATTACH_MAX_BYTES);
+    expect(resolveAttachMaxBytes({})).toBe(ATTACH_MAX_BYTES);
+  });
+});
+
+describe("attachLimitMessage", () => {
+  it("names the live kilobyte cap", () => {
+    expect(attachLimitMessage(512 * 1024)).toBe(
+      "Files must be 512 KB or smaller.",
+    );
+    expect(attachLimitMessage(2 * 1024 * 1024)).toBe(
+      "Files must be 2 MB or smaller.",
+    );
   });
 });
 

@@ -1,4 +1,5 @@
 import type { RouteExplain } from "@/components/chat/types";
+import { routeDisplayLabel } from "@/lib/routeChoice";
 
 const REASON_LABELS: Record<string, string> = {
   length: "length",
@@ -17,22 +18,50 @@ export function formatRouteExplain(explain: RouteExplain | undefined): string | 
   const reasons = (explain.reasons || [])
     .map((key) => REASON_LABELS[key] || key)
     .filter(Boolean);
+  const forced = (explain.reasons || []).includes("forced");
+  // Forced routes always report score 0 — don't imply a failed auto policy.
   const scoreBit =
-    typeof explain.score === "number" && typeof explain.threshold === "number"
-      ? explain.score >= explain.threshold
-        ? ` (score ${explain.score} ≥ ${explain.threshold})`
-        : ` (score ${explain.score} < ${explain.threshold})`
-      : typeof explain.score === "number"
-        ? ` (score ${explain.score})`
-        : "";
+    forced
+      ? ""
+      : typeof explain.score === "number" && typeof explain.threshold === "number"
+        ? explain.score >= explain.threshold
+          ? ` (score ${explain.score} ≥ ${explain.threshold})`
+          : ` (score ${explain.score} < ${explain.threshold})`
+        : typeof explain.score === "number"
+          ? ` (score ${explain.score})`
+          : "";
   const skipped = explain.escalation_skipped
-    ? ` · skipped ${explain.escalation_skipped}`
+    ? ` · skipped ${routeDisplayLabel(explain.escalation_skipped)}`
     : "";
-  if (reasons.length === 0 && !scoreBit && !skipped) {
-    return explain.chosen ? `Route: ${explain.chosen}` : null;
+  const ctx = explain.context;
+  const contextBit = ctx
+    ? [
+        typeof ctx.tokens_used === "number" && typeof ctx.budget === "number"
+          ? `ctx ${ctx.tokens_used}/${ctx.budget}`
+          : null,
+        typeof ctx.dropped_turns === "number" && ctx.dropped_turns > 0
+          ? `dropped ${ctx.dropped_turns}`
+          : null,
+        typeof ctx.docs_included === "number" && ctx.docs_included > 0
+          ? `docs ${ctx.docs_included}`
+          : null,
+        typeof ctx.docs_included === "number" &&
+        ctx.docs_included === 0 &&
+        Array.isArray(ctx.attachment_ids) &&
+        ctx.attachment_ids.length > 0
+          ? "docs 0"
+          : null,
+        ctx.summary_included ? "summary" : null,
+      ]
+        .filter(Boolean)
+        .join(", ")
+    : "";
+  const contextSuffix = contextBit ? ` · ${contextBit}` : "";
+  if (reasons.length === 0 && !scoreBit && !skipped && !contextBit) {
+    return explain.chosen ? `Route: ${routeDisplayLabel(explain.chosen)}` : null;
   }
   const why = reasons.length > 0 ? reasons.join(" + ") : "policy";
-  return `Why: ${explain.chosen || "auto"} — ${why}${scoreBit}${skipped}`;
+  return `Why: ${routeDisplayLabel(explain.chosen || "auto")} — ${why}${scoreBit}${skipped}${contextSuffix}`;
 }
 
 /** Rough completion-token estimate from streamed text (marked est. in UI). */

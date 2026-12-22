@@ -124,8 +124,8 @@ def test_thread_crud(settings) -> None:
         f"/threads/{thread_id}/messages",
         json={
             "messages": [
-                {"role": "user", "content": "hello"},
-                {"role": "assistant", "content": "hi"},
+                {"id": "1000-zzzzzz", "role": "user", "content": "hello"},
+                {"id": "1000-aaaaaa", "role": "assistant", "content": "hi"},
             ]
         },
         headers=headers,
@@ -133,7 +133,9 @@ def test_thread_crud(settings) -> None:
     assert put.status_code == 200
     got = client.get(f"/threads/{thread_id}", headers=headers)
     assert got.status_code == 200
-    assert len(got.json()["data"]["messages"]) == 2
+    messages = got.json()["data"]["messages"]
+    assert [item["role"] for item in messages] == ["user", "assistant"]
+    assert [item["content"] for item in messages] == ["hello", "hi"]
 
 
 def test_status_and_metrics(settings, tmp_path: Path) -> None:

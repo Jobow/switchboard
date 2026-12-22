@@ -95,6 +95,29 @@ def test_ollama_fake_http_writes_jsonl_with_tokens_and_latency(
     assert row["local_backend"] == "ollama"
 
 
+def test_local_route_caps_generation_to_packed_reply_reserve(
+    config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SWITCHBOARD_CLOUD_API_KEY", "")
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content.decode("utf-8"))
+        seen["num_predict"] = payload["options"]["num_predict"]
+        return httpx.Response(200, json=_ollama_ok("ok"))
+
+    route_prompt(
+        "Summarize the attached role.",
+        route="ollama",
+        max_completion_tokens=1024,
+        config=config,
+        http_client=_client(handler),
+        runs_dir=tmp_path,
+    )
+    assert seen["num_predict"] <= int(config.context.max_input_tokens_local * 0.35)
+    assert seen["num_predict"] < 1024
+
+
 def test_unsloth_fake_http_maps_openai_usage(
     config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

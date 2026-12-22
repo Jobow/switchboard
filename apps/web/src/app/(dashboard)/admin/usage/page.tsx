@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/table";
 import { apiFetch, type AccountUser, type UserUsageRow } from "@/lib/api";
 import { formatLatency } from "@/lib/formatStats";
+import { adminErrorMessage } from "@/lib/adminErrors";
 import { useApp } from "@/context/AppContext";
 import type { MetricsPayload } from "@/components/chat/types";
 
@@ -41,6 +42,7 @@ function AdminUsageInner() {
   const [host, setHost] = useState<MetricsPayload | null>(null);
   const [scoped, setScoped] = useState<MetricsPayload | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setRefreshing(true);
@@ -49,20 +51,27 @@ function AdminUsageInner() {
         apiFetch("/admin/users", token),
         apiFetch("/metrics", token),
       ]);
-      if (usersRes.ok) {
+      if (!usersRes.ok) {
+        setLoadError(await adminErrorMessage(usersRes, "Could not load accounts."));
+      } else {
         const body = await usersRes.json();
         setUsers((body.data || []) as AccountUser[]);
       }
-      if (metricsRes.ok) {
+      if (!metricsRes.ok) {
+        setLoadError(await adminErrorMessage(metricsRes, "Could not load usage."));
+      } else {
         const body = await metricsRes.json();
         setHost(body.data as MetricsPayload);
+        if (usersRes.ok) setLoadError(null);
       }
       if (selected && selected !== "host") {
         const drilled = await apiFetch(
           `/metrics?user_id=${encodeURIComponent(selected)}`,
           token,
         );
-        if (drilled.ok) {
+        if (!drilled.ok) {
+          setLoadError(await adminErrorMessage(drilled, "Could not load account usage."));
+        } else {
           const body = await drilled.json();
           setScoped(body.data as MetricsPayload);
         }
@@ -144,6 +153,12 @@ function AdminUsageInner() {
           </div>
         }
       />
+
+      {loadError ? (
+        <p className="mb-4 rounded-xl border border-error/40 bg-lighterror/40 px-4 py-3 text-sm text-error">
+          {loadError}
+        </p>
+      ) : null}
 
       <div className="grid gap-5 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 mb-6">
         <CardBox className="!p-5 border border-border/60">

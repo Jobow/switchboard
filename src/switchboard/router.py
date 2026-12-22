@@ -13,6 +13,7 @@ import httpx
 
 from switchboard.clients import ollama, openai_compat
 from switchboard.config import ALLOWED_PROFILES, SwitchboardConfig, ProfileConfig, load_config
+from switchboard.context.assemble import assemble_route_context
 from switchboard.gate import RouteGate
 from switchboard.log import append_failure, append_run
 from switchboard.messages import (
@@ -61,12 +62,31 @@ def _timeout_for(target: str, config: SwitchboardConfig) -> float:
     return float(config.ollama_timeout_s)
 
 
+LOCAL_TARGETS = frozenset({"ollama", "unsloth"})
+
+
 def _other_side(target: str, local_backend: str) -> str | None:
-    if target == local_backend:
+    if target in LOCAL_TARGETS:
         return "cloud"
     if target == "cloud":
         return local_backend
     return None
+
+
+def _can_fallback_to(other: str | None, settings: SwitchboardConfig) -> bool:
+    if other is None:
+        return False
+    if other in LOCAL_TARGETS:
+        return True
+    return other == "cloud" and settings.cloud_configured
+
+
+def _model_for(target: str, settings: SwitchboardConfig) -> str:
+    if target == "unsloth":
+        return settings.unsloth_model
+    if target == "ollama":
+        return settings.ollama_model
+    return settings.cloud_model
 
 
 def _messages_for_target(
@@ -81,6 +101,57 @@ def _messages_for_target(
         messages,
         max_excerpt_chars=LOCAL_ATTACHMENT_EXCERPT_CHARS,
     )
+
+
+def _profile_for_packed_target(
+    profile: ProfileConfig,
+    target: str,
+    explain: dict[str, Any],
+) -> ProfileConfig:
+    """Keep local generation inside the reply tokens the packer reserved."""
+    if target not in LOCAL_TARGETS:
+        return profile
+    try:
+        reserved = int(explain.get("reply_reserved") or 0)
+    except (TypeError, ValueError):
+        return profile
+    if reserved < 1:
+        return profile
+    tokens = min(int(profile.max_completion_tokens), reserved)
+    if tokens == profile.max_completion_tokens:
+        return profile
+    return with_sampling(
+        profile,
+        temperature=profile.temperature,
+        max_completion_tokens=tokens,
+    )
+
+
+def _pack_messages(
+    messages: list[dict[str, str]],
+    *,
+    target: str,
+    settings: SwitchboardConfig,
+    client: httpx.Client,
+    max_completion_tokens: int,
+    directory: Any | None = None,
+    user_id: str | None = None,
+    thread_id: str | None = None,
+    attachment_ids: list[str] | None = None,
+) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    packed = assemble_route_context(
+        messages,
+        target=target,
+        config=settings,
+        http_client=client,
+        directory=directory,
+        user_id=user_id,
+        thread_id=thread_id,
+        attachment_ids=attachment_ids,
+        max_completion_tokens=max_completion_tokens,
+    )
+    # Keep legacy local truncation for any remaining inlined excerpts.
+    return _messages_for_target(packed.messages, target, settings), packed.explain
 
 
 def _close_stream(stream: Iterator[StreamDelta] | None) -> None:
@@ -341,6 +412,7 @@ def _resolve_route(
     *,
     message_count: int = 1,
     profile: str | None = None,
+    has_attachments: bool | None = None,
 ) -> RouteDecision:
     decision = decide_route(
         prompt_for_policy,
@@ -348,6 +420,7 @@ def _resolve_route(
         route=route,
         message_count=message_count,
         profile=profile,
+        has_attachments=has_attachments,
     )
     skipped: str | None = None
     chosen = decision.chosen
@@ -379,6 +452,10 @@ def route_prompt(
     http_client: httpx.Client | None = None,
     runs_dir: Path | str | None = None,
     gate: RouteGate | None = None,
+    directory: Any | None = None,
+    user_id: str | None = None,
+    thread_id: str | None = None,
+    attachment_ids: list[str] | None = None,
 ) -> RouteResult:
     settings = config if config is not None else load_config()
     active_profile = with_sampling(
@@ -390,15 +467,27 @@ def route_prompt(
         messages,
         prompt=prompt,
         system_prompt=active_profile.system_prompt,
+        max_history=0,
     )
     prompt_text = last_user_text(prepared) or (prompt or "")
     message_count = sum(1 for item in prepared if item.get("role") != "system")
+    has_attachments = bool(attachment_ids)
+    if (
+        not has_attachments
+        and directory is not None
+        and user_id
+        and thread_id
+        and hasattr(directory, "list_attachments")
+    ):
+        rows = directory.list_attachments(user_id, thread_id)
+        has_attachments = bool(rows)
     decision = _resolve_route(
         prompt_text,
         route,
         settings,
         message_count=message_count,
         profile=active_profile.name,
+        has_attachments=True if has_attachments else None,
     )
     chosen = decision.chosen
     skipped = decision.escalation_skipped
@@ -412,25 +501,37 @@ def route_prompt(
     failed_side: str | None = None
     fallback = False
     held: str | None = None
+    context_explain: dict[str, Any] = {}
     try:
+        packed_messages, context_explain = _pack_messages(
+            prepared,
+            target=chosen,
+            settings=settings,
+            client=client,
+            max_completion_tokens=active_profile.max_completion_tokens,
+            directory=directory,
+            user_id=user_id,
+            thread_id=thread_id,
+            attachment_ids=attachment_ids,
+        )
         if gate is not None:
             gate.acquire_or_raise(chosen)
             held = chosen
         try:
             backend = _try_call(
                 chosen,
-                messages=_messages_for_target(prepared, chosen, settings),
+                messages=packed_messages,
                 settings=settings,
                 client=client,
                 deadline_at=deadline_at,
                 min_remaining=0.05,
-                profile=active_profile,
+                profile=_profile_for_packed_target(
+                    active_profile, chosen, context_explain
+                ),
             )
         except Exception as first_exc:
             other = _other_side(chosen, settings.local_backend)
-            can_fallback = other == settings.local_backend or (
-                other == "cloud" and settings.cloud_configured
-            )
+            can_fallback = _can_fallback_to(other, settings)
             deadline_hit = isinstance(first_exc, DeadlineExceeded)
             if deadline_hit or not can_fallback or other is None:
                 error = (
@@ -455,14 +556,27 @@ def route_prompt(
                 gate.acquire_or_raise(other)
                 held = other
             try:
+                packed_messages, context_explain = _pack_messages(
+                    prepared,
+                    target=other,
+                    settings=settings,
+                    client=client,
+                    max_completion_tokens=active_profile.max_completion_tokens,
+                    directory=directory,
+                    user_id=user_id,
+                    thread_id=thread_id,
+                    attachment_ids=attachment_ids,
+                )
                 backend = _try_call(
                     other,
-                    messages=_messages_for_target(prepared, other, settings),
+                    messages=packed_messages,
                     settings=settings,
                     client=client,
                     deadline_at=deadline_at,
                     min_remaining=DEADLINE_FLOOR_S,
-                    profile=active_profile,
+                    profile=_profile_for_packed_target(
+                        active_profile, other, context_explain
+                    ),
                 )
             except Exception as second_exc:
                 error = RouterError(
@@ -503,6 +617,7 @@ def route_prompt(
         score=decision.score,
         threshold=decision.threshold,
         reasons=decision.reasons,
+        context=context_explain,
     )
     append_run(
         result,
@@ -525,6 +640,10 @@ def stream_route_prompt(
     runs_dir: Path | str | None = None,
     gate: RouteGate | None = None,
     should_cancel: Callable[[], bool] | None = None,
+    directory: Any | None = None,
+    user_id: str | None = None,
+    thread_id: str | None = None,
+    attachment_ids: list[str] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield meta/token/done/error events for SSE."""
     settings = config if config is not None else load_config()
@@ -536,15 +655,27 @@ def stream_route_prompt(
     prepared = normalize_messages(
         messages,
         system_prompt=active_profile.system_prompt,
+        max_history=0,
     )
     prompt_text = last_user_text(prepared)
     message_count = sum(1 for item in prepared if item.get("role") != "system")
+    has_attachments = bool(attachment_ids)
+    if (
+        not has_attachments
+        and directory is not None
+        and user_id
+        and thread_id
+        and hasattr(directory, "list_attachments")
+    ):
+        rows = directory.list_attachments(user_id, thread_id)
+        has_attachments = bool(rows)
     decision = _resolve_route(
         prompt_text,
         route,
         settings,
         message_count=message_count,
         profile=active_profile.name,
+        has_attachments=True if has_attachments else None,
     )
     chosen = decision.chosen
     skipped = decision.escalation_skipped
@@ -560,11 +691,30 @@ def stream_route_prompt(
     fallback = False
     full_text_parts: list[str] = []
     model_name = (
-        settings.ollama_model if chosen == "ollama" else settings.cloud_model
+        _model_for(chosen, settings)
     )
     prompt_tokens = 0
     completion_tokens = 0
     held: str | None = None
+    packed_by_target: dict[str, list[dict[str, str]]] = {}
+    context_explain: dict[str, Any] = {}
+
+    def messages_for(target: str) -> list[dict[str, str]]:
+        nonlocal context_explain
+        if target not in packed_by_target:
+            packed_by_target[target], context_explain = _pack_messages(
+                prepared,
+                target=target,
+                settings=settings,
+                client=client,
+                max_completion_tokens=active_profile.max_completion_tokens,
+                directory=directory,
+                user_id=user_id,
+                thread_id=thread_id,
+                attachment_ids=attachment_ids,
+            )
+            explain["context"] = context_explain
+        return packed_by_target[target]
 
     def open_stream(target: str, *, min_remaining: float) -> Iterator[StreamDelta]:
         timeout = _remaining_timeout(
@@ -573,21 +723,22 @@ def stream_route_prompt(
             deadline_at=deadline_at,
             min_remaining=min_remaining,
         )
+        packed = messages_for(target)
         return _stream_target(
             target,
-            messages=_messages_for_target(prepared, target, settings),
+            messages=packed,
             config=settings,
             client=client,
             timeout=timeout,
-            profile=active_profile,
+            profile=_profile_for_packed_target(
+                active_profile, target, context_explain
+            ),
         )
 
     def can_fallback_to(other: str | None) -> bool:
         if other is None:
             return False
-        return other == settings.local_backend or (
-            other == "cloud" and settings.cloud_configured
-        )
+        return _can_fallback_to(other, settings)
 
     def fail_open(
         exc: Exception,
@@ -616,6 +767,8 @@ def stream_route_prompt(
         }
 
     try:
+        # Pack once up front so explain includes context budgets before TTFT wait.
+        messages_for(chosen)
         # Emit immediately so the UI can show routing/thinking before the
         # first model token (prompt eval / cold start can take seconds).
         yield {
@@ -741,7 +894,7 @@ def stream_route_prompt(
             failed_side = chosen
             fallback = True
             model_name = (
-                settings.ollama_model if used == "ollama" else settings.cloud_model
+                _model_for(used, settings)
             )
             if isinstance(first_exc, LocalTtftTimeout):
                 explain = {
@@ -783,6 +936,7 @@ def stream_route_prompt(
                             "phase": "generating",
                             "route": used,
                             "model": model_name,
+                            "explain": explain,
                         }
                     )
                     emitted_generating = True
@@ -847,6 +1001,7 @@ def stream_route_prompt(
             score=decision.score,
             threshold=decision.threshold,
             reasons=decision.reasons,
+            context=context_explain or None,
         )
         append_run(
             result,
@@ -857,6 +1012,9 @@ def stream_route_prompt(
         done_explain = result.explain_dict()
         if explain.get("fallback_reason"):
             done_explain["fallback_reason"] = explain["fallback_reason"]
+        # Prefer live stream explain (includes context) when result lacks it.
+        if explain.get("context") and not done_explain.get("context"):
+            done_explain["context"] = explain["context"]
         yield {
             "type": "done",
             "response": response_text,

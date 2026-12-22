@@ -49,7 +49,6 @@ export default function AdminRoutingPage() {
   const [baseline, setBaseline] = useState("");
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [savedBackend, setSavedBackend] = useState("");
   const [savedRestart, setSavedRestart] = useState("");
   const [restartNote, setRestartNote] = useState<string | null>(null);
   const [profileTab, setProfileTab] = useState("chat");
@@ -60,7 +59,6 @@ export default function AdminRoutingPage() {
     const cues = joinCues(data.policy?.cues || []);
     setDoc(data);
     setCuesText(cues);
-    setSavedBackend(String(data.local_backend || "ollama"));
     setSavedRestart(restartSnapshot(data));
     setBaseline(snapshotOf(data, cues));
     setLoadError(null);
@@ -98,8 +96,6 @@ export default function AdminRoutingPage() {
 
   const cues = useMemo(() => parseCues(cuesText), [cuesText]);
   const dirty = Boolean(doc) && snapshotOf(doc as RoutingDoc, cuesText) !== baseline;
-  const backendChanged =
-    Boolean(doc) && String(doc?.local_backend || "ollama") !== savedBackend;
   const restartDirty = Boolean(doc) && restartSnapshot(doc as RoutingDoc) !== savedRestart;
 
   function addCue() {
@@ -145,13 +141,9 @@ export default function AdminRoutingPage() {
       const body = await res.json();
       const nextDoc = body.data as RoutingDoc;
       const restartChanged = restartSnapshot(nextDoc) !== savedRestart;
-      const nextBackend = String(nextDoc.local_backend || "ollama");
       applyDoc(nextDoc);
       if (restartChanged) {
-        const note =
-          nextBackend !== savedBackend
-            ? `Restart the API to apply local backend ${nextBackend}.`
-            : "Restart the API to apply Unsloth load settings.";
+        const note = "Restart the Unsloth process to apply load settings.";
         setRestartNote(note);
         showToast(note);
       } else {
@@ -212,8 +204,8 @@ export default function AdminRoutingPage() {
   const timeouts = doc.timeouts || {};
   const profiles = doc.profiles || {};
   const localName = doc.local_backend === "unsloth" ? "Unsloth" : "Ollama";
-  const localModel =
-    doc.local_backend === "unsloth" ? doc.unsloth?.model || "—" : doc.ollama?.model || "—";
+  const localModel = doc.ollama?.model || "—";
+  const unslothModel = doc.unsloth?.model || "—";
 
   return (
     <form onSubmit={onSave} className="pb-[42vh]">
@@ -240,6 +232,7 @@ export default function AdminRoutingPage() {
         localName={localName}
         localFirst={Boolean(policy.local_first)}
         localModel={localModel}
+        unslothModel={unslothModel}
         cloudModel={doc.cloud?.model || "—"}
         status={status}
       />
@@ -252,9 +245,7 @@ export default function AdminRoutingPage() {
           <Icon icon="solar:danger-triangle-linear" height={18} className="mt-0.5 shrink-0" />
           <span>
             {restartNote ||
-              (backendChanged
-                ? `Saving will switch the local backend to ${doc.local_backend}. Restart the API afterward.`
-                : "Unsloth load settings changed. Restart the API after saving.")}
+              "Unsloth load settings changed. Restart the Unsloth process after saving."}
           </span>
         </div>
       ) : null}
@@ -401,11 +392,17 @@ export default function AdminRoutingPage() {
               <div>
                 <h5 className="card-title">Models</h5>
                 <p className="mt-1 text-sm text-darklink">
-                  Choose the local backend first, then the model names each route uses.
+                  Local stays on this host. Cloud leaves this host. Auto uses the default local runtime.
                 </p>
               </div>
               <div>
-                <Label htmlFor="local-backend">Local backend</Label>
+                <p className="text-xs font-medium uppercase tracking-wide text-darklink">
+                  Local
+                </p>
+                <p className="mt-1 mb-3 text-sm text-darklink">
+                  Ollama and Unsloth run on this host.
+                </p>
+                <Label htmlFor="local-backend">Auto default local</Label>
                 <Select
                   value={doc.local_backend || "ollama"}
                   onValueChange={(value) => setDoc({ ...doc, local_backend: value })}
@@ -418,46 +415,48 @@ export default function AdminRoutingPage() {
                     <SelectItem value="unsloth">Unsloth</SelectItem>
                   </SelectContent>
                 </Select>
-                <FieldHint>Switching backend needs an API restart.</FieldHint>
+                <FieldHint>Auto uses this runtime on the next request.</FieldHint>
               </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <Label htmlFor="ollama-model">Ollama model</Label>
-                  <Input
-                    id="ollama-model"
-                    className="mt-1.5 font-mono text-sm"
-                    value={doc.ollama?.model || ""}
-                    onChange={(e) =>
-                      setDoc({
-                        ...doc,
-                        ollama: { ...doc.ollama, model: e.target.value },
-                      })
-                    }
-                  />
-                  {doc.ollama?.base_url ? <FieldHint>{doc.ollama.base_url}</FieldHint> : null}
-                </div>
-                <div>
-                  <Label htmlFor="cloud-model">Cloud model</Label>
-                  <Input
-                    id="cloud-model"
-                    className="mt-1.5 font-mono text-sm"
-                    value={doc.cloud?.model || ""}
-                    onChange={(e) =>
-                      setDoc({
-                        ...doc,
-                        cloud: { ...doc.cloud, model: e.target.value },
-                      })
-                    }
-                  />
-                  {doc.cloud?.base_url ? <FieldHint>{doc.cloud.base_url}</FieldHint> : null}
-                </div>
-              </div>
-              {doc.local_backend === "unsloth" ? (
-                <RoutingUnslothFields
-                  unsloth={doc.unsloth}
-                  onChange={(unsloth) => setDoc({ ...doc, unsloth })}
+              <div>
+                <Label htmlFor="ollama-model">Ollama model</Label>
+                <Input
+                  id="ollama-model"
+                  className="mt-1.5 font-mono text-sm"
+                  value={doc.ollama?.model || ""}
+                  onChange={(e) =>
+                    setDoc({
+                      ...doc,
+                      ollama: { ...doc.ollama, model: e.target.value },
+                    })
+                  }
                 />
-              ) : null}
+                {doc.ollama?.base_url ? <FieldHint>{doc.ollama.base_url}</FieldHint> : null}
+              </div>
+              <RoutingUnslothFields
+                unsloth={doc.unsloth}
+                onChange={(unsloth) => setDoc({ ...doc, unsloth })}
+              />
+              <div className="pt-2 border-t border-border/70">
+                <p className="text-xs font-medium uppercase tracking-wide text-darklink">
+                  Cloud
+                </p>
+                <p className="mt-1 mb-3 text-sm text-darklink">
+                  Prompts leave this host when Auto escalates or chat forces Cloud.
+                </p>
+                <Label htmlFor="cloud-model">Cloud model</Label>
+                <Input
+                  id="cloud-model"
+                  className="mt-1.5 font-mono text-sm"
+                  value={doc.cloud?.model || ""}
+                  onChange={(e) =>
+                    setDoc({
+                      ...doc,
+                      cloud: { ...doc.cloud, model: e.target.value },
+                    })
+                  }
+                />
+                {doc.cloud?.base_url ? <FieldHint>{doc.cloud.base_url}</FieldHint> : null}
+              </div>
             </CardBox>
           </div>
 

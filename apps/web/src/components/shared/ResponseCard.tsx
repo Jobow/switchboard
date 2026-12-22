@@ -5,6 +5,10 @@ import ChatMarkdown from "@/components/apps/chat/ChatMarkdown";
 import type { ChatMessage } from "@/components/chat/types";
 import { attachmentIcon } from "@/lib/attachments";
 import {
+  documentFormatLabel,
+  parseDocumentFormat,
+} from "@/lib/documents";
+import {
   formatElapsed,
   formatLatency,
   formatTokenUsage,
@@ -12,6 +16,8 @@ import {
 import { phaseLabel } from "@/lib/phaseLabel";
 import BrandMark from "@/components/shared/BrandMark";
 import { formatRouteExplain } from "@/lib/routeExplain";
+import { responseRouteLabel } from "@/lib/routeChoice";
+import { isReplyTruncated } from "@/lib/replyLength";
 
 type Props = {
   message: ChatMessage;
@@ -20,12 +26,17 @@ type Props = {
   onCopy: (content: string) => void;
   onRegenerate?: () => void;
   onForceCloud?: () => void;
+  onMakeLonger?: () => void;
+  onDownload?: () => void;
+  downloadLabel?: string;
 };
 
 function looksLikeMarkdown(content: string): boolean {
   return (
     content.includes("```") ||
+    content.includes("**") ||
     /^#{1,6}\s/m.test(content) ||
+    /^(\s*[-*+]|\s*\d+\.)\s/m.test(content) ||
     /\[[^\]]+\]\([^)]+\)/.test(content)
   );
 }
@@ -54,6 +65,9 @@ export default function ResponseCard({
   onCopy,
   onRegenerate,
   onForceCloud,
+  onMakeLonger,
+  onDownload,
+  downloadLabel,
 }: Props) {
   const isUser = message.role === "user";
   const liveElapsedMs = useLiveElapsed(
@@ -66,6 +80,7 @@ export default function ResponseCard({
   const thinking = message.thinking?.trim() || "";
   const phase = message.phase || (message.streaming ? "thinking" : undefined);
   const explainLabel = formatRouteExplain(message.meta?.explain);
+  const truncated = isReplyTruncated(message.meta, message.streaming);
   const showForceCloud =
     Boolean(onForceCloud) &&
     Boolean(cloudAvailable) &&
@@ -79,6 +94,7 @@ export default function ResponseCard({
       message.content.length < 160 &&
       !message.content.includes("\n") &&
       attachments.length === 0 &&
+      !message.meta?.document &&
       !looksLikeMarkdown(message.content);
     const useMarkdown = looksLikeMarkdown(message.content);
 
@@ -89,6 +105,19 @@ export default function ResponseCard({
             short ? "rounded-full" : "rounded-3xl rounded-br-md"
           }`}
         >
+          {message.meta?.document ? (
+            <span className="inline-flex items-center gap-1 w-fit px-2 py-0.5 rounded-full bg-white/15 font-label text-label-sm">
+              <span className="material-symbols-outlined text-sm" aria-hidden>
+                description
+              </span>
+              Document
+              {message.meta?.document_format
+                ? ` · ${documentFormatLabel(
+                    parseDocumentFormat(message.meta.document_format),
+                  )}`
+                : ""}
+            </span>
+          ) : null}
           {attachments.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
               {attachments.map((file) => (
@@ -123,17 +152,16 @@ export default function ResponseCard({
     );
   }
 
-  const modelLabel = message.meta?.route
-    ? `Switchboard · ${message.meta.route}${
-        message.meta.model ? ` (${message.meta.model})` : ""
-      }${
-        message.meta.fallback && message.meta.failed_side
-          ? ` · fell back from ${message.meta.failed_side}`
-          : message.meta.fallback
-            ? " · fallback"
-            : ""
-      }`
-    : "Switchboard";
+  const modelLabel = `${message.meta?.document ? "Document · " : ""}${
+    message.meta?.route
+      ? `Switchboard · ${responseRouteLabel(
+          message.meta.route,
+          message.meta.model,
+          message.meta.fallback,
+          message.meta.failed_side,
+        )}`
+      : "Switchboard"
+  }`;
 
   const waitingLabel = phaseLabel(
     phase,
@@ -167,6 +195,7 @@ export default function ResponseCard({
       </div>
 
       <div className="pl-8 flex flex-col gap-3 min-w-0">
+        <div className="rounded-2xl border border-light-outline-variant/50 dark:border-dark-outline-variant/50 bg-light-surface/80 dark:bg-dark-surface/70 px-4 py-3 flex flex-col gap-3">
         {thinking || (message.streaming && phase === "thinking") ? (
           <details
             className="rounded-xl border border-light-outline-variant/40 dark:border-dark-outline-variant/40 bg-light-surface-container/60 dark:bg-dark-surface-container/40 px-3 py-2"
@@ -197,16 +226,12 @@ export default function ResponseCard({
 
         {message.content ? (
           <div className="font-body text-body-md leading-relaxed text-light-on-surface dark:text-dark-on-surface text-pretty max-w-prose min-w-0">
+            <ChatMarkdown content={message.content} />
             {message.streaming ? (
-              <p className="whitespace-pre-wrap">
-                {message.content}
-                <span className="animate-pulse" aria-hidden>
-                  ▍
-                </span>
-              </p>
-            ) : (
-              <ChatMarkdown content={message.content} />
-            )}
+              <span className="animate-pulse" aria-hidden>
+                ▍
+              </span>
+            ) : null}
           </div>
         ) : message.streaming &&
           (phase === "generating" || phase === "writing") ? (
@@ -279,6 +304,29 @@ export default function ResponseCard({
           </details>
         ) : null}
 
+        {truncated && !message.streaming ? (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning-container/80 bg-warning-container/40 px-3 py-2"
+          >
+            <p className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">
+              Reply stopped early — length limit reached.
+            </p>
+            {onMakeLonger ? (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-brand-navy text-on-brand-navy font-label text-label-sm hover:brightness-110"
+                onClick={onMakeLonger}
+              >
+                <span className="material-symbols-outlined text-sm" aria-hidden>
+                  unfold_more
+                </span>
+                Try longer reply
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
         {message.content && !message.streaming ? (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div className="flex items-center gap-1 flex-wrap">
@@ -292,6 +340,22 @@ export default function ResponseCard({
                 </span>
                 Copy
               </button>
+              {onDownload ? (
+                <button
+                  type="button"
+                  aria-label={downloadLabel || "Download"}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm"
+                  onClick={onDownload}
+                >
+                  <span
+                    className="material-symbols-outlined text-sm"
+                    aria-hidden
+                  >
+                    download
+                  </span>
+                  {downloadLabel || "Download"}
+                </button>
+              ) : null}
               {showRegenerate && onRegenerate ? (
                 <button
                   type="button"
@@ -336,6 +400,7 @@ export default function ResponseCard({
             )}
           </div>
         ) : null}
+        </div>
       </div>
     </div>
   );

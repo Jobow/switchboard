@@ -13,8 +13,29 @@ ROUTING_KEY = "routing"
 HOST_KEY = "host"
 
 RESTART_REQUIRED_ROUTING = frozenset(
-    {"local_backend", "unsloth_hf_model", "unsloth_load_in_4bit", "unsloth_max_seq_length"}
+    {"unsloth_hf_model", "unsloth_load_in_4bit", "unsloth_max_seq_length"}
 )
+ALLOWED_LOCAL_BACKENDS = frozenset({"ollama", "unsloth"})
+
+
+def _positive_int(value: Any, *, name: str) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a positive integer") from exc
+    if number < 1:
+        raise ValueError(f"{name} must be a positive integer")
+    return number
+
+
+def _non_negative_int(value: Any, *, name: str) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a non-negative integer") from exc
+    if number < 0:
+        raise ValueError(f"{name} must be a non-negative integer")
+    return number
 
 
 class RuntimeConfigStore:
@@ -111,6 +132,7 @@ class RuntimeConfigStore:
                 "dir": cfg.audit_dir,
             },
             "auth": {"enabled": cfg.auth_enabled},
+            "uploads": {"max_bytes": cfg.max_upload_bytes},
         }
 
     def update_routing(
@@ -166,6 +188,24 @@ class RuntimeConfigStore:
                     HOST_KEY, _host_persist_payload(merged), updated_by=updated_by
                 )
             self._host_source = "db"
+            self._swap(cfg)
+            return self.host_document()
+
+    def reset_host(
+        self, *, directory: Any | None, updated_by: str | None
+    ) -> dict[str, Any]:
+        _ = updated_by
+        with self._lock:
+            if directory is not None:
+                directory.delete_host_setting(HOST_KEY)
+            routing_doc = (
+                directory.get_host_setting(ROUTING_KEY) if directory is not None else None
+            )
+            cfg = self._base
+            if isinstance(routing_doc, dict):
+                cfg = _apply_routing(cfg, routing_doc)
+                self._routing_source = "db"
+            self._host_source = "toml"
             self._swap(cfg)
             return self.host_document()
 
@@ -229,7 +269,7 @@ def _merge_routing_patch(current: dict[str, Any], patch: dict[str, Any]) -> dict
 
 def _merge_host_patch(current: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     merged = copy.deepcopy(current)
-    for key in ("rate_limit", "concurrency", "audit"):
+    for key in ("rate_limit", "concurrency", "audit", "uploads"):
         if key in patch and isinstance(patch[key], dict):
             merged[key] = {**(merged.get(key) or {}), **patch[key]}
     return merged
@@ -250,11 +290,12 @@ def _apply_routing(base: SwitchboardConfig, doc: dict[str, Any]) -> SwitchboardC
         current = profiles.get(name)
         if current is None:
             continue
+        tokens = pdata.get("max_completion_tokens", current.max_completion_tokens)
         profiles[name] = ProfileConfig(
             name=name,
             system_prompt=str(pdata.get("system_prompt", current.system_prompt)),
-            max_completion_tokens=int(
-                pdata.get("max_completion_tokens", current.max_completion_tokens)
+            max_completion_tokens=_positive_int(
+                tokens, name=f"profiles.{name}.max_completion_tokens"
             ),
             temperature=float(pdata.get("temperature", current.temperature)),
         )
@@ -264,8 +305,11 @@ def _apply_routing(base: SwitchboardConfig, doc: dict[str, Any]) -> SwitchboardC
         cues = [c.strip() for c in cues.split(",") if c.strip()]
     cue_tuple = tuple(str(c) for c in cues)
 
-    local_backend = str(doc.get("local_backend") or base.local_backend)
-    if local_backend not in {"ollama", "unsloth"}:
+    if "local_backend" in doc and doc.get("local_backend") not in (None, ""):
+        local_backend = str(doc.get("local_backend"))
+        if local_backend not in ALLOWED_LOCAL_BACKENDS:
+            raise ValueError("local_backend must be ollama or unsloth")
+    else:
         local_backend = base.local_backend
 
     return replace(
@@ -278,42 +322,77 @@ def _apply_routing(base: SwitchboardConfig, doc: dict[str, Any]) -> SwitchboardC
         unsloth_load_in_4bit=bool(
             unsloth.get("load_in_4bit", base.unsloth_load_in_4bit)
         ),
-        unsloth_max_seq_length=int(
-            unsloth.get("max_seq_length", base.unsloth_max_seq_length)
+        unsloth_max_seq_length=_positive_int(
+            unsloth.get("max_seq_length", base.unsloth_max_seq_length),
+            name="unsloth.max_seq_length",
         ),
         local_first=bool(policy.get("local_first", base.local_first)),
-        cloud_score_threshold=int(
-            policy.get("cloud_score_threshold", base.cloud_score_threshold)
+        cloud_score_threshold=_non_negative_int(
+            policy.get("cloud_score_threshold", base.cloud_score_threshold),
+            name="policy.cloud_score_threshold",
         ),
-        max_local_chars=int(policy.get("max_local_chars", base.max_local_chars)),
-        history_weight=int(policy.get("history_weight", base.history_weight)),
-        max_completion_tokens=int(
-            policy.get("max_completion_tokens", base.max_completion_tokens)
+        max_local_chars=_positive_int(
+            policy.get("max_local_chars", base.max_local_chars),
+            name="policy.max_local_chars",
+        ),
+        history_weight=_non_negative_int(
+            policy.get("history_weight", base.history_weight),
+            name="policy.history_weight",
+        ),
+        max_completion_tokens=_positive_int(
+            policy.get("max_completion_tokens", base.max_completion_tokens),
+            name="policy.max_completion_tokens",
         ),
         cues=cue_tuple,
-        ollama_timeout_s=int(timeouts.get("ollama_seconds", base.ollama_timeout_s)),
-        cloud_timeout_s=int(timeouts.get("cloud_seconds", base.cloud_timeout_s)),
-        status_timeout_s=int(timeouts.get("status_seconds", base.status_timeout_s)),
-        route_deadline_s=int(
-            timeouts.get("route_deadline_seconds", base.route_deadline_s)
+        ollama_timeout_s=_positive_int(
+            timeouts.get("ollama_seconds", base.ollama_timeout_s),
+            name="timeouts.ollama_seconds",
         ),
-        local_ttft_s=int(timeouts.get("local_ttft_seconds", base.local_ttft_s)),
+        cloud_timeout_s=_positive_int(
+            timeouts.get("cloud_seconds", base.cloud_timeout_s),
+            name="timeouts.cloud_seconds",
+        ),
+        status_timeout_s=_positive_int(
+            timeouts.get("status_seconds", base.status_timeout_s),
+            name="timeouts.status_seconds",
+        ),
+        route_deadline_s=_positive_int(
+            timeouts.get("route_deadline_seconds", base.route_deadline_s),
+            name="timeouts.route_deadline_seconds",
+        ),
+        local_ttft_s=_positive_int(
+            timeouts.get("local_ttft_seconds", base.local_ttft_s),
+            name="timeouts.local_ttft_seconds",
+        ),
         profiles=profiles,
     )
 
 
 def _apply_host(base: SwitchboardConfig, doc: dict[str, Any]) -> SwitchboardConfig:
+    from switchboard.uploads import validate_max_upload_bytes
+
     rate = doc.get("rate_limit") or {}
     concurrency = doc.get("concurrency") or {}
     audit = doc.get("audit") or {}
+    uploads = doc.get("uploads") or {}
     return replace(
         base,
-        rate_limit_per_minute=int(
-            rate.get("requests_per_minute", base.rate_limit_per_minute)
+        rate_limit_per_minute=_positive_int(
+            rate.get("requests_per_minute", base.rate_limit_per_minute),
+            name="rate_limit.requests_per_minute",
         ),
-        local_inflight=int(concurrency.get("local_inflight", base.local_inflight)),
-        cloud_inflight=int(concurrency.get("cloud_inflight", base.cloud_inflight)),
+        local_inflight=_positive_int(
+            concurrency.get("local_inflight", base.local_inflight),
+            name="concurrency.local_inflight",
+        ),
+        cloud_inflight=_positive_int(
+            concurrency.get("cloud_inflight", base.cloud_inflight),
+            name="concurrency.cloud_inflight",
+        ),
         audit_log_prompts=bool(audit.get("log_prompts", base.audit_log_prompts)),
+        max_upload_bytes=validate_max_upload_bytes(
+            uploads.get("max_bytes", base.max_upload_bytes)
+        ),
     )
 
 

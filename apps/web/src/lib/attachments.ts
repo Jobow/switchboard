@@ -2,6 +2,29 @@ export const ATTACH_ACCEPT =
   ".txt,.md,.markdown,.json,.csv,.py,.ts,.tsx,.js,.jsx,.css,.html,.toml,.yml,.yaml,.sql,.rs,.go,.java,.xml,.log,.pdf";
 
 export const ATTACH_MAX_BYTES = 512 * 1024;
+export const ATTACH_MIN_BYTES = 32 * 1024;
+export const ATTACH_MAX_BYTES_CAP = 20 * 1024 * 1024;
+
+export function resolveAttachMaxBytes(
+  status?: { uploads?: { max_bytes?: number } } | null,
+): number {
+  const raw = status?.uploads?.max_bytes;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return Math.floor(raw);
+  }
+  return ATTACH_MAX_BYTES;
+}
+
+export function formatAttachLimit(bytes: number): string {
+  const size = Math.max(1, Math.floor(bytes));
+  if (size % (1024 * 1024) === 0) return `${size / (1024 * 1024)} MB`;
+  if (size % 1024 === 0) return `${size / 1024} KB`;
+  return formatByteSize(size);
+}
+
+export function attachLimitMessage(bytes: number): string {
+  return `Files must be ${formatAttachLimit(bytes)} or smaller.`;
+}
 
 const CODE_SUFFIXES = new Set([
   "py",

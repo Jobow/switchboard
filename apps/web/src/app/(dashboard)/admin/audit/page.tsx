@@ -24,6 +24,8 @@ import {
 import { apiFetch, type AccountUser, type AuditRow } from "@/lib/api";
 import { formatWhen } from "@/lib/adminUsers";
 import { formatLatency } from "@/lib/formatStats";
+import { adminErrorMessage } from "@/lib/adminErrors";
+import { routeDisplayLabel } from "@/lib/routeChoice";
 import { useApp } from "@/context/AppContext";
 
 const BCrumb = [
@@ -39,7 +41,9 @@ const EVENTS = [
   "admin_user_patch",
   "admin_sessions_revoke",
   "admin_routing_put",
+  "admin_routing_reset",
   "admin_host_put",
+  "admin_host_reset",
 ];
 
 export default function AdminAuditPage() {
@@ -49,6 +53,7 @@ export default function AdminAuditPage() {
   const [event, setEvent] = useState("all");
   const [userId, setUserId] = useState("all");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -60,13 +65,18 @@ export default function AdminAuditPage() {
         apiFetch(`/admin/audit?${params.toString()}`, token),
         apiFetch("/admin/users", token),
       ]);
-      if (auditRes.ok) {
+      if (!auditRes.ok) {
+        setLoadError(await adminErrorMessage(auditRes, "Could not load audit events."));
+      } else {
         const body = await auditRes.json();
         setRows((body.data || []) as AuditRow[]);
+        setLoadError(null);
       }
       if (usersRes.ok) {
         const body = await usersRes.json();
         setUsers((body.data || []) as AccountUser[]);
+      } else if (auditRes.ok) {
+        setLoadError(await adminErrorMessage(usersRes, "Could not load accounts."));
       }
     } finally {
       setLoading(false);
@@ -91,6 +101,12 @@ export default function AdminAuditPage() {
           </Badge>
         }
       />
+
+      {loadError ? (
+        <p className="mb-4 rounded-xl border border-error/40 bg-lighterror/40 px-4 py-3 text-sm text-error">
+          {loadError}
+        </p>
+      ) : null}
 
       <CardBox className="border border-border/60 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
@@ -190,6 +206,8 @@ export default function AdminAuditPage() {
                   <TableHead>Route</TableHead>
                   <TableHead>Model</TableHead>
                   <TableHead>Result</TableHead>
+                  <TableHead>Error</TableHead>
+                  <TableHead>Prompt</TableHead>
                   <TableHead className="text-right">Latency</TableHead>
                 </TableRow>
               </TableHeader>
@@ -213,7 +231,7 @@ export default function AdminAuditPage() {
                         </code>
                       </TableCell>
                       <TableCell className="text-darklink">
-                        {row.route || "—"}
+                        {routeDisplayLabel(row.route)}
                       </TableCell>
                       <TableCell
                         className="max-w-[180px] truncate font-mono text-xs text-darklink"
@@ -227,6 +245,18 @@ export default function AdminAuditPage() {
                         ) : (
                           <Badge variant="lightSuccess">ok</Badge>
                         )}
+                      </TableCell>
+                      <TableCell
+                        className="max-w-[180px] truncate text-xs text-darklink"
+                        title={row.error || undefined}
+                      >
+                        {row.error || "—"}
+                      </TableCell>
+                      <TableCell
+                        className="max-w-[180px] truncate text-xs text-darklink"
+                        title={row.prompt || undefined}
+                      >
+                        {row.prompt || "—"}
                       </TableCell>
                       <TableCell
                         className="text-right tabular-nums text-darklink"

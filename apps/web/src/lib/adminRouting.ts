@@ -47,7 +47,7 @@ export const SECTIONS = [
 ] as const;
 
 export const TIMEOUTS = [
-  ["ollama_seconds", "Ollama", "Local generation budget."],
+  ["ollama_seconds", "Local", "Local generation budget."],
   ["cloud_seconds", "Cloud", "Cloud completion budget."],
   ["local_ttft_seconds", "Local TTFT", "First-token fallback."],
   ["route_deadline_seconds", "Deadline", "Whole-route hard stop."],
@@ -71,7 +71,6 @@ export function snapshotOf(doc: RoutingDoc, cuesText: string): string {
 
 export function restartSnapshot(doc: RoutingDoc): string {
   return JSON.stringify({
-    local_backend: doc.local_backend || "ollama",
     hf_model: doc.unsloth?.hf_model || "",
     load_in_4bit: Boolean(doc.unsloth?.load_in_4bit),
     max_seq_length: Number(doc.unsloth?.max_seq_length ?? 0),

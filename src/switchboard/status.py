@@ -12,6 +12,18 @@ from switchboard.redact import redact_secrets
 from switchboard.result import ClientError
 
 
+def probe_unsloth(
+    client: httpx.Client, config: SwitchboardConfig
+) -> tuple[bool, str]:
+    url = openai_compat.models_url(config.unsloth_base_url)
+    try:
+        response = client.get(url, timeout=float(config.status_timeout_s))
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        return False, redact_secrets(str(exc), config.cloud_api_key)
+    return True, config.unsloth_model
+
+
 def _cloud_reachable(
     client: httpx.Client, config: SwitchboardConfig
 ) -> tuple[bool, str]:
@@ -39,12 +51,17 @@ def router_status(
         if payload["ollama"]["up"]
         else f"ollama: down ({payload['ollama']['detail']})"
     )
+    unsloth_line = (
+        f"unsloth: up ({payload['unsloth']['model']})"
+        if payload["unsloth"]["up"]
+        else f"unsloth: down ({payload['unsloth']['detail']})"
+    )
     cloud_line = (
         f"cloud: up ({payload['cloud']['model']})"
         if payload["cloud"]["up"]
         else f"cloud: down ({payload['cloud']['detail']})"
     )
-    return f"{ollama_line}\n{cloud_line}"
+    return f"{ollama_line}\n{unsloth_line}\n{cloud_line}"
 
 
 def status_payload(
@@ -71,16 +88,30 @@ def status_payload(
             "detail": redact_secrets(str(exc), config.cloud_api_key),
         }
 
+    unsloth_up, unsloth_detail = probe_unsloth(http_client, config)
     cloud_up, cloud_detail = _cloud_reachable(http_client, config)
     return {
         "auth_enabled": config.auth_enabled,
         "local_backend": config.local_backend,
         "local_first": config.local_first,
         "ollama": ollama_info,
+        "unsloth": {
+            "up": unsloth_up,
+            "model": config.unsloth_model,
+            "detail": "" if unsloth_up else unsloth_detail,
+        },
         "cloud": {
             "up": cloud_up,
             "model": config.cloud_model,
             "configured": config.cloud_configured,
             "detail": "" if cloud_up else cloud_detail,
         },
+        "profiles": {
+            name: {
+                "temperature": profile.temperature,
+                "max_completion_tokens": profile.max_completion_tokens,
+            }
+            for name, profile in config.profiles.items()
+        },
+        "uploads": {"max_bytes": config.max_upload_bytes},
     }

@@ -15,6 +15,24 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def recovered_message_order(rows: list[Any]) -> list[Any]:
+    """Restore conversation order when timestamps collide.
+
+    Client ids look like ``{millis}-{suffix}``. Same-millisecond pairs are
+    ordered user then assistant so a reply stays under its prompt.
+    """
+
+    def key(row: Any) -> tuple[int, str, int, str]:
+        getter = row.get if hasattr(row, "get") else lambda name: row[name]
+        message_id = str(getter("id"))
+        head = message_id.split("-", 1)[0]
+        millis = int(head) if head.isdigit() else 0
+        role_rank = 0 if str(getter("role")) == "user" else 1
+        return (millis, str(getter("created_at") or ""), role_rank, message_id)
+
+    return sorted(rows, key=key)
+
+
 @dataclass(frozen=True)
 class ThreadRow:
     id: str
@@ -22,14 +40,18 @@ class ThreadRow:
     created_at: str
     updated_at: str
     route: str = ""
+    summary_text: str = ""
+    summary_up_to_seq: int = 0
 
-    def as_dict(self) -> dict[str, str]:
+    def as_dict(self) -> dict[str, str | int]:
         return {
             "id": self.id,
             "title": self.title,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "route": self.route,
+            "summary_text": self.summary_text,
+            "summary_up_to_seq": self.summary_up_to_seq,
         }
 
 
@@ -83,12 +105,25 @@ class ThreadStore:
                     content TEXT NOT NULL,
                     meta_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
+                    seq INTEGER NOT NULL DEFAULT 0,
                     FOREIGN KEY(thread_id) REFERENCES threads(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_messages_thread
                     ON messages(thread_id, created_at);
                 """
             )
+            columns = {
+                str(row[1]) for row in conn.execute("PRAGMA table_info(messages)")
+            }
+            if "seq" not in columns:
+                conn.execute(
+                    "ALTER TABLE messages ADD COLUMN seq INTEGER NOT NULL DEFAULT 0"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_messages_thread_seq "
+                "ON messages(thread_id, seq)"
+            )
+            self._backfill_seq(conn)
 
     def list_threads(self) -> list[ThreadRow]:
         with self._connect() as conn:
@@ -156,7 +191,7 @@ class ThreadStore:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT id, thread_id, role, content, meta_json, created_at "
-                "FROM messages WHERE thread_id = ? ORDER BY created_at ASC",
+                "FROM messages WHERE thread_id = ? ORDER BY seq ASC, created_at ASC",
                 (thread_id,),
             ).fetchall()
         out: list[MessageRow] = []
@@ -194,10 +229,13 @@ class ThreadStore:
         now = _utc_now()
         meta_json = json.dumps(meta or {}, ensure_ascii=False)
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
-                "INSERT INTO messages (id, thread_id, role, content, meta_json, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (mid, thread_id, role, content, meta_json, now),
+                "INSERT INTO messages (id, thread_id, role, content, meta_json, created_at, seq) "
+                "VALUES (?, ?, ?, ?, ?, ?, ("
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE thread_id = ?"
+                "))",
+                (mid, thread_id, role, content, meta_json, now, thread_id),
             )
             conn.execute(
                 "UPDATE threads SET updated_at = ? WHERE id = ?",
@@ -236,16 +274,16 @@ class ThreadStore:
                 return None
             conn.execute("DELETE FROM messages WHERE thread_id = ?", (thread_id,))
             saved: list[MessageRow] = []
-            for item in messages:
+            for index, item in enumerate(messages, start=1):
                 mid = str(item["id"]) if item.get("id") else str(uuid.uuid4())
                 role = str(item.get("role", "user"))
                 content = str(item.get("content", ""))
                 meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
                 meta_json = json.dumps(meta, ensure_ascii=False)
                 conn.execute(
-                    "INSERT INTO messages (id, thread_id, role, content, meta_json, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (mid, thread_id, role, content, meta_json, now),
+                    "INSERT INTO messages (id, thread_id, role, content, meta_json, created_at, seq) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (mid, thread_id, role, content, meta_json, now, index),
                 )
                 saved.append(
                     MessageRow(
@@ -262,3 +300,20 @@ class ThreadStore:
                 (now, thread_id),
             )
             return saved
+
+    def _backfill_seq(self, conn: sqlite3.Connection) -> None:
+        threads = conn.execute(
+            "SELECT thread_id FROM messages GROUP BY thread_id "
+            "HAVING MIN(seq) = 0"
+        ).fetchall()
+        for thread in threads:
+            thread_id = thread["thread_id"]
+            rows = conn.execute(
+                "SELECT id, role, created_at FROM messages WHERE thread_id = ?",
+                (thread_id,),
+            ).fetchall()
+            for index, row in enumerate(recovered_message_order(list(rows)), start=1):
+                conn.execute(
+                    "UPDATE messages SET seq = ? WHERE id = ?",
+                    (index, row["id"]),
+                )

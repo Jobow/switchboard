@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useId } from "react";
-import { usePathname } from "next/navigation";
 import { useApp } from "@/context/AppContext";
 import { profileLabel, routeLabel } from "@/lib/api";
+import { replyLengthLabel } from "@/lib/routingPresets";
 import ColorThemePicker from "@/components/shared/ColorThemePicker";
 
 function Row({
@@ -34,7 +34,6 @@ function Row({
 }
 
 export default function SettingsDialog() {
-  const pathname = usePathname();
   const {
     user,
     status,
@@ -127,11 +126,8 @@ export default function SettingsDialog() {
                 className="font-label text-label-sm text-light-primary dark:text-dark-primary"
                 onClick={() => {
                   setSettingsOpen(false);
-                  if (pathname === "/") {
-                    setParamsPanelOpen(true);
-                  } else {
-                    setRoutingOpen(true);
-                  }
+                  setParamsPanelOpen(false);
+                  setRoutingOpen(true);
                 }}
               >
                 Edit
@@ -141,7 +137,7 @@ export default function SettingsDialog() {
             <Row label="Answer style" value={profileLabel(routing.profile)} />
             <Row
               label="Sampling"
-              value={`temp ${routing.temperature.toFixed(1)} · ${routing.max_completion_tokens} tokens`}
+              value={`temp ${routing.temperature.toFixed(1)} · ${replyLengthLabel(routing.max_completion_tokens)}`}
             />
           </section>
 
@@ -159,9 +155,14 @@ export default function SettingsDialog() {
             {status ? (
               <>
                 <Row
-                  label="Local"
+                  label="Ollama"
                   value={`${status.ollama.model} · ${status.ollama.up ? "up" : "down"}`}
                   tone={status.ollama.up ? "ok" : "warn"}
+                />
+                <Row
+                  label="Unsloth"
+                  value={`${status.unsloth?.model || "unsloth"} · ${status.unsloth?.up ? "up" : "down"}`}
+                  tone={status.unsloth?.up ? "ok" : "warn"}
                 />
                 <Row
                   label="Cloud"

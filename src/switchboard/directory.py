@@ -60,6 +60,7 @@ class UserSettings:
     profile: str = "chat"
     temperature: float = 0.4
     max_completion_tokens: int = 128
+    sampling_override: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -67,6 +68,7 @@ class UserSettings:
             "profile": self.profile,
             "temperature": self.temperature,
             "max_completion_tokens": self.max_completion_tokens,
+            "sampling_override": self.sampling_override,
         }
 
 
@@ -77,14 +79,52 @@ class AttachmentRow:
     filename: str
     excerpt: str
     created_at: str
+    content_text: str = ""
+    sha256: str = ""
+    mime: str = ""
+    byte_size: int = 0
+    chunk_count: int = 0
 
-    def as_dict(self) -> dict[str, str]:
+    def as_dict(self) -> dict[str, object]:
         return {
             "id": self.id,
             "thread_id": self.thread_id,
             "filename": self.filename,
             "excerpt": self.excerpt,
             "created_at": self.created_at,
+            "sha256": self.sha256,
+            "mime": self.mime,
+            "byte_size": self.byte_size,
+            "chunk_count": self.chunk_count,
+        }
+
+    def as_detail_dict(self) -> dict[str, object]:
+        payload = self.as_dict()
+        payload["content_text"] = self.content_text
+        return payload
+
+
+@dataclass(frozen=True)
+class DocumentChunkRow:
+    id: str
+    attachment_id: str
+    thread_id: str
+    chunk_index: int
+    text: str
+    token_estimate: int
+    embedding: list[float]
+    filename: str = ""
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "attachment_id": self.attachment_id,
+            "thread_id": self.thread_id,
+            "chunk_index": self.chunk_index,
+            "text": self.text,
+            "token_estimate": self.token_estimate,
+            "embedding": list(self.embedding),
+            "filename": self.filename,
         }
 
 
@@ -118,6 +158,7 @@ class TeamDirectory:
         self._threads: dict[str, tuple[str, ThreadRow]] = {}
         self._messages: dict[str, list[MessageRow]] = {}
         self._attachments: dict[str, list[AttachmentRow]] = {}
+        self._chunks: dict[str, list[DocumentChunkRow]] = {}
         self._host_settings: dict[str, Any] = {}
 
     def create_user(
@@ -168,6 +209,10 @@ class TeamDirectory:
         rec.last_login_at = _iso(_now())
         token = self._open_session(rec.id)
         return self._account(rec), token
+
+    def ping(self) -> bool:
+        """In-memory directory is always reachable."""
+        return True
 
     def user_for_token(self, token: str) -> AccountUser | None:
         if not token:
@@ -292,6 +337,8 @@ class TeamDirectory:
             created_at=current.created_at,
             updated_at=_iso(_now()),
             route=current.route,
+            summary_text=current.summary_text,
+            summary_up_to_seq=current.summary_up_to_seq,
         )
         self._threads[thread_id] = (user_id, updated)
         return updated
@@ -302,6 +349,7 @@ class TeamDirectory:
         self._threads.pop(thread_id, None)
         self._messages.pop(thread_id, None)
         self._attachments.pop(thread_id, None)
+        self._chunks.pop(thread_id, None)
         return True
 
     def list_messages(self, user_id: str, thread_id: str) -> list[MessageRow] | None:
@@ -349,6 +397,8 @@ class TeamDirectory:
                 created_at=current.created_at,
                 updated_at=now,
                 route=route,
+                summary_text=current.summary_text,
+                summary_up_to_seq=current.summary_up_to_seq,
             ),
         )
         return saved
@@ -360,18 +410,150 @@ class TeamDirectory:
         *,
         filename: str,
         excerpt: str,
+        content_text: str = "",
+        sha256: str = "",
+        mime: str = "",
+        byte_size: int = 0,
+        chunks: list[dict[str, Any]] | None = None,
     ) -> AttachmentRow | None:
         if self.get_thread(user_id, thread_id) is None:
             return None
+        attachment_id = str(uuid.uuid4())
+        chunk_rows: list[DocumentChunkRow] = []
+        for item in chunks or []:
+            chunk_rows.append(
+                DocumentChunkRow(
+                    id=str(item.get("id") or uuid.uuid4()),
+                    attachment_id=attachment_id,
+                    thread_id=thread_id,
+                    chunk_index=int(item.get("chunk_index") or 0),
+                    text=str(item.get("text") or ""),
+                    token_estimate=int(item.get("token_estimate") or 0),
+                    embedding=[float(x) for x in (item.get("embedding") or [])],
+                    filename=filename,
+                )
+            )
         row = AttachmentRow(
-            id=str(uuid.uuid4()),
+            id=attachment_id,
             thread_id=thread_id,
             filename=filename,
             excerpt=excerpt,
             created_at=_iso(_now()),
+            content_text=content_text,
+            sha256=sha256,
+            mime=mime,
+            byte_size=byte_size,
+            chunk_count=len(chunk_rows),
         )
         self._attachments.setdefault(thread_id, []).append(row)
+        if chunk_rows:
+            self._chunks.setdefault(thread_id, []).extend(chunk_rows)
         return row
+
+    def list_attachments(
+        self, user_id: str, thread_id: str
+    ) -> list[AttachmentRow] | None:
+        if self.get_thread(user_id, thread_id) is None:
+            return None
+        return list(self._attachments.get(thread_id, []))
+
+    def get_attachment(
+        self, user_id: str, thread_id: str, attachment_id: str
+    ) -> AttachmentRow | None:
+        rows = self.list_attachments(user_id, thread_id)
+        if rows is None:
+            return None
+        for row in rows:
+            if row.id == attachment_id:
+                return row
+        return None
+
+    def list_chunks_for_attachments(
+        self,
+        user_id: str,
+        thread_id: str,
+        attachment_ids: list[str] | None = None,
+    ) -> list[DocumentChunkRow] | None:
+        if self.get_thread(user_id, thread_id) is None:
+            return None
+        wanted = set(attachment_ids) if attachment_ids is not None else None
+        rows: list[DocumentChunkRow] = []
+        for chunk in self._chunks.get(thread_id, []):
+            if wanted is None or chunk.attachment_id in wanted:
+                rows.append(chunk)
+        rows.sort(key=lambda c: (c.attachment_id, c.chunk_index))
+        return rows
+
+    def update_thread_summary(
+        self,
+        user_id: str,
+        thread_id: str,
+        *,
+        summary_text: str,
+        summary_up_to_seq: int,
+    ) -> ThreadRow | None:
+        current = self.get_thread(user_id, thread_id)
+        if current is None:
+            return None
+        updated = ThreadRow(
+            id=current.id,
+            title=current.title,
+            created_at=current.created_at,
+            updated_at=_iso(_now()),
+            route=current.route,
+            summary_text=summary_text,
+            summary_up_to_seq=int(summary_up_to_seq),
+        )
+        self._threads[thread_id] = (user_id, updated)
+        return updated
+
+    def replace_attachment_chunks(
+        self,
+        user_id: str,
+        thread_id: str,
+        attachment_id: str,
+        chunks: list[dict[str, Any]],
+    ) -> AttachmentRow | None:
+        current = self.get_attachment(user_id, thread_id, attachment_id)
+        if current is None:
+            return None
+        existing = [
+            chunk
+            for chunk in self._chunks.get(thread_id, [])
+            if chunk.attachment_id != attachment_id
+        ]
+        chunk_rows: list[DocumentChunkRow] = []
+        for item in chunks:
+            chunk_rows.append(
+                DocumentChunkRow(
+                    id=str(item.get("id") or uuid.uuid4()),
+                    attachment_id=attachment_id,
+                    thread_id=thread_id,
+                    chunk_index=int(item.get("chunk_index") or 0),
+                    text=str(item.get("text") or ""),
+                    token_estimate=int(item.get("token_estimate") or 0),
+                    embedding=[float(x) for x in (item.get("embedding") or [])],
+                    filename=current.filename,
+                )
+            )
+        self._chunks[thread_id] = existing + chunk_rows
+        updated = AttachmentRow(
+            id=current.id,
+            thread_id=current.thread_id,
+            filename=current.filename,
+            excerpt=current.excerpt,
+            created_at=current.created_at,
+            content_text=current.content_text,
+            sha256=current.sha256,
+            mime=current.mime,
+            byte_size=current.byte_size,
+            chunk_count=len(chunk_rows),
+        )
+        rows = self._attachments.get(thread_id, [])
+        self._attachments[thread_id] = [
+            updated if row.id == attachment_id else row for row in rows
+        ]
+        return updated
 
     def _account(self, rec: _UserRec) -> AccountUser:
         return AccountUser(

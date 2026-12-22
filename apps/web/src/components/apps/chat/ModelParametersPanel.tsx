@@ -8,6 +8,7 @@ import {
   type RoutingSettings,
 } from "@/lib/api";
 import { resetRoutingSampling } from "@/lib/routingPresets";
+import { applyProfileDefaults } from "@/lib/sampling";
 import { useToast } from "@/context/ToastContext";
 import RoutingControls from "./RoutingControls";
 
@@ -17,7 +18,7 @@ type Props = {
 };
 
 export default function ModelParametersPanel({ onClose, className = "" }: Props) {
-  const { routing, saveRouting } = useApp();
+  const { routing, saveRouting, status } = useApp();
   const { showToast } = useToast();
   const [draft, setDraft] = useState<RoutingSettings>(routing);
   const [busy, setBusy] = useState(false);
@@ -88,7 +89,10 @@ export default function ModelParametersPanel({ onClose, className = "" }: Props)
             disabled={busy}
             className="px-2 py-1 rounded-full text-light-primary dark:text-dark-primary hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm disabled:opacity-50"
             onClick={() =>
-              void persist(resetRoutingSampling(draft), "Parameters reset")
+              void persist(
+                applyProfileDefaults(resetRoutingSampling(draft), status?.profiles),
+                "Parameters reset",
+              )
             }
           >
             Reset
@@ -110,7 +114,6 @@ export default function ModelParametersPanel({ onClose, className = "" }: Props)
         value={draft}
         busy={busy}
         layout="panel"
-        compactSelects
         onChange={onChange}
       />
     </aside>

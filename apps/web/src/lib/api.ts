@@ -2,7 +2,7 @@ const API_BASE =
   process.env.NEXT_PUBLIC_SWITCHBOARD_API?.replace(/\/$/, "") || "/api/switchboard";
 
 export type ProfileChoice = "chat" | "code" | "concise";
-export type RouteChoice = "auto" | "ollama" | "cloud";
+export type RouteChoice = "auto" | "ollama" | "unsloth" | "cloud";
 
 export type UserRole = "admin" | "operator" | "user";
 
@@ -28,6 +28,7 @@ export type AuditRow = {
   success?: boolean;
   latency_ms?: number;
   error?: string;
+  prompt?: string;
 };
 
 export function isOpsRole(role: string | undefined): boolean {
@@ -43,6 +44,7 @@ export type RoutingSettings = {
   profile: ProfileChoice;
   temperature: number;
   max_completion_tokens: number;
+  sampling_override?: boolean;
 };
 
 export const DEFAULT_ROUTING: RoutingSettings = {
@@ -50,6 +52,7 @@ export const DEFAULT_ROUTING: RoutingSettings = {
   profile: "chat",
   temperature: 0.4,
   max_completion_tokens: 128,
+  sampling_override: false,
 };
 
 export function getApiBase(): string {
@@ -58,8 +61,9 @@ export function getApiBase(): string {
 
 export function routeLabel(route: RouteChoice): string {
   if (route === "auto") return "Auto";
-  if (route === "ollama") return "Local only";
-  return "Cloud only";
+  if (route === "ollama") return "Local · Ollama";
+  if (route === "unsloth") return "Local · Unsloth";
+  return "Cloud";
 }
 
 export function profileLabel(profile: ProfileChoice): string {

@@ -4,14 +4,31 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import ResponseCard from "@/components/shared/ResponseCard";
 import BrandMark from "@/components/shared/BrandMark";
 import { apiFetch, profileLabel, routeLabel } from "@/lib/api";
+import { localDownMessage, selectedLocalDown } from "@/lib/routeChoice";
+import {
+  applyReplyLength,
+  nextReplyLength,
+  replyLengthFromTokens,
+} from "@/lib/routingPresets";
 import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
 import type { ChatMessage } from "@/components/chat/types";
+import { resolveAttachMaxBytes } from "@/lib/attachments";
+import {
+  applyDocumentPrompts,
+  documentFormatLabel,
+  documentMaxTokens,
+  documentRequestText,
+  parseDocumentFormat,
+  triggerDocumentDownload,
+  type DocumentFormatId,
+} from "@/lib/documents";
 import { useAttachments } from "@/hooks/useAttachments";
 import { useChatStream } from "@/hooks/useChatStream";
 import { useThreads } from "@/hooks/useThreads";
 import ThreadSidebar from "./ThreadSidebar";
 import ChatComposer from "./ChatComposer";
+import ContextPanel from "./ContextPanel";
 import ModelParametersPanel from "./ModelParametersPanel";
 
 const STARTERS = [
@@ -38,8 +55,10 @@ export default function ChatApp() {
     routing,
     paramsPanelOpen,
     setParamsPanelOpen,
+    setRoutingOpen,
     refreshMeta,
     status,
+    saveRouting,
   } = useApp();
   const { showToast } = useToast();
   const [draft, setDraft] = useState("");
@@ -47,9 +66,13 @@ export default function ChatApp() {
   const [renameTitle, setRenameTitle] = useState("");
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [slowLocalHint, setSlowLocalHint] = useState(false);
+  const [contextPanelOpen, setContextPanelOpen] = useState(false);
+  const [documentMode, setDocumentMode] = useState(false);
+  const [documentFormat, setDocumentFormat] = useState<DocumentFormatId>("md");
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const waitStartedAt = useRef<number | null>(null);
+  const loadThreadsRef = useRef<() => Promise<void>>(async () => undefined);
 
   const persistMessages = useCallback(
     (threadId: string, nextMessages: ChatMessage[]) => {
@@ -68,7 +91,11 @@ export default function ChatApp() {
                 meta: meta || {},
               })),
           }),
-        });
+        })
+          .then((response) => {
+            if (response.ok) void loadThreadsRef.current();
+          })
+          .catch(() => undefined);
       }, 400);
     },
     [token],
@@ -94,14 +121,12 @@ export default function ChatApp() {
     token,
     onStop: () => stopRef.current(),
   });
+  loadThreadsRef.current = loadThreads;
 
   const { waiting, stop, streamAssistant } = useChatStream({
     routing,
     setMessages,
-    persistMessages: (threadId, next) => {
-      persistMessages(threadId, next);
-      void loadThreads();
-    },
+    persistMessages,
     refreshMeta,
   });
 
@@ -117,6 +142,7 @@ export default function ChatApp() {
     token,
     ensureThread,
     onToast: showToast,
+    maxBytes: resolveAttachMaxBytes(status),
   });
 
   useEffect(() => {
@@ -125,6 +151,12 @@ export default function ChatApp() {
       behavior: "smooth",
     });
   }, [messages]);
+
+  useEffect(() => {
+    if (!waiting && contextPanelOpen) {
+      void loadThreads();
+    }
+  }, [waiting, contextPanelOpen, loadThreads]);
 
   useEffect(() => {
     if (!waiting) {
@@ -151,6 +183,7 @@ export default function ChatApp() {
 
   const startNewChat = useCallback(async () => {
     setDraft("");
+    setDocumentMode(false);
     clearAttachments();
     await startNewThread();
   }, [clearAttachments, startNewThread]);
@@ -163,36 +196,49 @@ export default function ChatApp() {
       if (!token) return;
       const threadId = await ensureThread();
       if (!threadId) return;
-      const attached = attachments
-        .map((file) => `--- ${file.filename} ---\n${file.excerpt}`)
-        .join("\n\n");
-      const displayContent =
-        clean ||
-        (attachments.length > 0
-          ? `Shared ${attachments.length} file${attachments.length === 1 ? "" : "s"}`
-          : "");
-      const modelContent = attached
-        ? `${clean || "Please review the attached files."}\n\nAttached context:\n${attached}`
-        : clean;
+      if (messages.length === 0) {
+        const title = clean.split("\n")[0]?.trim().slice(0, 80);
+        if (title) void renameThread(threadId, title);
+      }
+      const asDocument = documentMode;
+      const displayContent = asDocument
+        ? documentRequestText(clean, attachments.length > 0)
+        : clean ||
+          (attachments.length > 0
+            ? `Shared ${attachments.length} file${attachments.length === 1 ? "" : "s"}`
+            : "");
+      const modelContent = asDocument
+        ? documentRequestText(clean, attachments.length > 0)
+        : clean ||
+          (attachments.length > 0 ? "Please review the attached files." : "");
+      const userMeta =
+        attachments.length > 0 || asDocument
+          ? {
+              ...(attachments.length > 0
+                ? {
+                    attachments: attachments.map((file) => ({
+                      id: file.id,
+                      filename: file.filename,
+                    })),
+                  }
+                : {}),
+              ...(asDocument
+                ? { document: true, document_format: documentFormat }
+                : {}),
+            }
+          : undefined;
       const userMessage: ChatMessage = {
         id: newId(),
         role: "user",
         content: displayContent,
-        meta:
-          attachments.length > 0
-            ? {
-                attachments: attachments.map((file) => ({
-                  filename: file.filename,
-                })),
-              }
-            : undefined,
+        meta: userMeta,
       };
       const assistantId = newId();
       const historyForUi = [...messages, userMessage];
-      const historyForModel = [
+      const historyForModel = applyDocumentPrompts([
         ...messages,
         { ...userMessage, content: modelContent },
-      ];
+      ]);
       setMessages([
         ...historyForUi,
         {
@@ -203,16 +249,22 @@ export default function ChatApp() {
           phase: "routing",
           streaming: true,
           startedAt: Date.now(),
+          meta: asDocument
+            ? { document: true, document_format: documentFormat }
+            : undefined,
         },
       ]);
       setDraft("");
       clearAttachments();
-      persistMessages(threadId, historyForModel);
+      persistMessages(threadId, historyForUi);
       await streamAssistant(
         historyForModel,
         assistantId,
         threadId,
         routeOverride,
+        asDocument
+          ? { max_completion_tokens: documentMaxTokens(routing.max_completion_tokens) }
+          : undefined,
       );
     },
     [
@@ -226,11 +278,19 @@ export default function ChatApp() {
       attachments,
       uploading,
       clearAttachments,
+      renameThread,
+      documentMode,
+      documentFormat,
+      routing.max_completion_tokens,
     ],
   );
 
   const regenerate = useCallback(
-    async (assistantId: string, routeOverride?: "cloud") => {
+    async (
+      assistantId: string,
+      routeOverride?: "cloud",
+      samplingOverride?: { max_completion_tokens: number },
+    ) => {
       if (waiting || !token || !activeThreadId) return;
       const index = messages.findIndex((item) => item.id === assistantId);
       if (index < 1) return;
@@ -238,6 +298,10 @@ export default function ChatApp() {
       while (cut >= 0 && messages[cut].role !== "user") cut -= 1;
       if (cut < 0) return;
       const trimmed = messages.slice(0, cut + 1);
+      const documentTurn = Boolean(trimmed[cut]?.meta?.document);
+      const documentFormatForTurn = parseDocumentFormat(
+        trimmed[cut]?.meta?.document_format,
+      );
       const newAssistantId = newId();
       setMessages([
         ...trimmed,
@@ -249,16 +313,35 @@ export default function ChatApp() {
           phase: "routing",
           streaming: true,
           startedAt: Date.now(),
+          meta: documentTurn
+            ? { document: true, document_format: documentFormatForTurn }
+            : undefined,
         },
       ]);
       await streamAssistant(
-        trimmed,
+        applyDocumentPrompts(trimmed),
         newAssistantId,
         activeThreadId,
         routeOverride,
+        samplingOverride ??
+          (documentTurn
+            ? {
+                max_completion_tokens: documentMaxTokens(
+                  routing.max_completion_tokens,
+                ),
+              }
+            : undefined),
       );
     },
-    [waiting, token, activeThreadId, messages, setMessages, streamAssistant],
+    [
+      waiting,
+      token,
+      activeThreadId,
+      messages,
+      setMessages,
+      streamAssistant,
+      routing.max_completion_tokens,
+    ],
   );
 
   const forceCloud = useCallback(
@@ -267,6 +350,42 @@ export default function ChatApp() {
       void regenerate(assistantId, "cloud");
     },
     [stop, regenerate],
+  );
+
+  const makeLonger = useCallback(
+    async (assistantId: string) => {
+      if (waiting) return;
+      const message = messages.find((item) => item.id === assistantId);
+      const current = replyLengthFromTokens(
+        message?.meta?.max_completion_tokens ?? routing.max_completion_tokens,
+      );
+      const nextLength = nextReplyLength(current);
+      const next = applyReplyLength(routing, nextLength);
+      const saved = await saveRouting(next);
+      if (!saved.ok) {
+        showToast(saved.message || "Could not raise reply length.");
+        return;
+      }
+      showToast(
+        `Reply length set to ${
+          nextLength === "long"
+            ? "Long"
+            : nextLength === "medium"
+              ? "Medium"
+              : "Short"
+        }.`,
+      );
+      try {
+        await regenerate(assistantId, undefined, {
+          max_completion_tokens: next.max_completion_tokens,
+        });
+      } catch (err: unknown) {
+        showToast(
+          err instanceof Error ? err.message : "Could not regenerate with a longer reply.",
+        );
+      }
+    },
+    [waiting, messages, routing, saveRouting, showToast, regenerate],
   );
 
   useEffect(() => {
@@ -282,21 +401,27 @@ export default function ChatApp() {
       if (event.key === "Escape" && paramsPanelOpen) {
         setParamsPanelOpen(false);
       }
+      if (event.key === "Escape" && contextPanelOpen) {
+        setContextPanelOpen(false);
+      }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [startNewChat, setParamsPanelOpen, paramsPanelOpen]);
+  }, [startNewChat, setParamsPanelOpen, paramsPanelOpen, contextPanelOpen]);
 
+  const activeThread = threads.find((thread) => thread.id === activeThreadId);
   const activeTitle =
-    threads.find((thread) => thread.id === activeThreadId)?.title ||
+    activeThread?.title ||
     (messages.length === 0 ? "New chat" : "Chat");
+  const currentRouteLabel = `${routeLabel(routing.route)} · ${profileLabel(routing.profile)}`;
 
-  const localDown = status && !status.ollama.up;
+  const localDown = selectedLocalDown(status, routing.route);
   const cloudUp = Boolean(status?.cloud.up);
   const streamingLocal = messages.some(
     (m) =>
       m.streaming &&
       (m.meta?.route === "ollama" ||
+        m.meta?.route === "unsloth" ||
         (!m.meta?.route && routing.route !== "cloud")),
   );
 
@@ -305,7 +430,10 @@ export default function ChatApp() {
     activeId: activeThreadId,
     loading: threadsLoading,
     onNew: () => void startNewChat(),
-    onSelect: (id: string) => void loadThread(id),
+    onSelect: (id: string) => {
+      setDocumentMode(false);
+      void loadThread(id);
+    },
     onRename: (id: string) => {
       const thread = threads.find((item) => item.id === id);
       setRenameId(id);
@@ -336,7 +464,7 @@ export default function ChatApp() {
               </button>
               <div className="min-w-0">
                 <p className="font-label text-label-sm uppercase tracking-wide text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  Workspace
+                  {currentRouteLabel}
                 </p>
                 <h1 className="font-headline text-headline-sm text-light-on-surface dark:text-dark-on-surface truncate">
                   {activeTitle}
@@ -346,9 +474,14 @@ export default function ChatApp() {
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setParamsPanelOpen(!paramsPanelOpen)}
+                onClick={() => {
+                  setParamsPanelOpen(false);
+                  setRoutingOpen(true);
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-light-surface/80 dark:bg-dark-surface/80 border border-light-outline-variant/70 dark:border-dark-outline-variant/70 text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors"
-                title="Routing & parameters"
+                title="Change routing"
+                aria-haspopup="dialog"
+                aria-label={`Change routing, currently ${routeLabel(routing.route)} · ${profileLabel(routing.profile)}`}
               >
                 <span className="material-symbols-outlined text-sm" aria-hidden>
                   alt_route
@@ -361,7 +494,8 @@ export default function ChatApp() {
                 type="button"
                 title="Copy thread as Markdown"
                 aria-label="Copy thread as Markdown"
-                className="inline-flex items-center justify-center w-9 h-9 rounded-xl text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface/80 dark:hover:bg-dark-surface/80"
+                disabled={messages.length === 0}
+                className="inline-flex items-center justify-center w-9 h-9 rounded-xl text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface/80 dark:hover:bg-dark-surface/80 disabled:opacity-40"
                 onClick={async () => {
                   const md = messages
                     .map(
@@ -389,8 +523,7 @@ export default function ChatApp() {
               className="mx-4 sm:mx-6 mb-2 rounded-2xl border border-warning-container bg-warning-container/50 px-4 py-2.5 font-body text-body-sm sb-rise"
               role="status"
             >
-              Local Ollama looks down. Start Ollama on the host, then refresh
-              status from Account. Cloud still works if configured.
+              {localDownMessage(status, routing.route)}
             </div>
           ) : null}
 
@@ -430,8 +563,8 @@ export default function ChatApp() {
                     Switchboard
                   </h2>
                   <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-balance-pretty max-w-md">
-                    Route prompts across local GPU and cloud from this host —
-                    start a thread or pick a starter.
+                    Next prompt uses {routeLabel(routing.route)}. Start a thread
+                    or pick a starter.
                   </p>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full">
@@ -489,6 +622,34 @@ export default function ChatApp() {
                           ? () => forceCloud(message.id)
                           : undefined
                       }
+                      onMakeLonger={
+                        message.role === "assistant" && !waiting
+                          ? () => void makeLonger(message.id)
+                          : undefined
+                      }
+                      onDownload={
+                        message.role === "assistant" &&
+                        message.meta?.document &&
+                        message.content &&
+                        !message.streaming
+                          ? () => {
+                              const format = parseDocumentFormat(
+                                message.meta?.document_format,
+                              );
+                              triggerDocumentDownload(message.content, format);
+                              showToast(
+                                `${documentFormatLabel(format)} document downloaded`,
+                              );
+                            }
+                          : undefined
+                      }
+                      downloadLabel={
+                        message.role === "assistant" && message.meta?.document
+                          ? `Download ${documentFormatLabel(
+                              parseDocumentFormat(message.meta.document_format),
+                            )}`
+                          : undefined
+                      }
                     />
                   </div>
                 ))}
@@ -509,7 +670,27 @@ export default function ChatApp() {
             onChange={setDraft}
             onSubmit={() => void sendText(draft)}
             onStop={stop}
-            onToggleParams={() => setParamsPanelOpen(!paramsPanelOpen)}
+            documentMode={documentMode}
+            onToggleDocument={() => setDocumentMode((open) => !open)}
+            documentFormat={documentFormat}
+            onDocumentFormat={setDocumentFormat}
+            onOpenRouting={() => {
+              setParamsPanelOpen(false);
+              setContextPanelOpen(false);
+              setRoutingOpen(true);
+            }}
+            routeLabel={routeLabel(routing.route)}
+            onToggleParams={() => {
+              setRoutingOpen(false);
+              setContextPanelOpen(false);
+              setParamsPanelOpen(!paramsPanelOpen);
+            }}
+            onToggleContext={() => {
+              setRoutingOpen(false);
+              setParamsPanelOpen(false);
+              setContextPanelOpen((open) => !open);
+            }}
+            contextOpen={contextPanelOpen}
             onRemoveAttachment={removeAttachment}
             onAttach={(file) => void attachFile(file)}
           />
@@ -541,6 +722,46 @@ export default function ChatApp() {
                 <ModelParametersPanel
                   className="h-full border-0"
                   onClose={() => setParamsPanelOpen(false)}
+                />
+              </div>
+            </div>
+          </>
+        ) : null}
+
+        {contextPanelOpen ? (
+          <>
+            <div className="hidden xl:flex w-[19rem] shrink-0 min-h-0 sb-panel-in">
+              <ContextPanel
+                token={token}
+                threadId={activeThreadId}
+                messages={messages}
+                threadSummary={activeThread?.summary_text}
+                className="w-full h-full bg-light-surface/80 dark:bg-dark-surface/70 backdrop-blur-md"
+                onClose={() => setContextPanelOpen(false)}
+              />
+            </div>
+            <div
+              className="xl:hidden absolute inset-0 z-30 flex justify-end bg-slate-900/40"
+              role="presentation"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) {
+                  setContextPanelOpen(false);
+                }
+              }}
+            >
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label="Context used for this chat"
+                className="w-full max-w-sm h-full shadow-xl outline-none sb-panel-in"
+              >
+                <ContextPanel
+                  token={token}
+                  threadId={activeThreadId}
+                  messages={messages}
+                  threadSummary={activeThread?.summary_text}
+                  className="h-full border-0"
+                  onClose={() => setContextPanelOpen(false)}
                 />
               </div>
             </div>

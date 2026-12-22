@@ -15,6 +15,10 @@ import {
   formatByteSize,
   maybeFencePastedCode,
 } from "@/lib/attachments";
+import {
+  DOCUMENT_FORMATS,
+  type DocumentFormatId,
+} from "@/lib/documents";
 
 export type PendingAttachment = {
   id: string;
@@ -34,6 +38,14 @@ type Props = {
   onAttach?: (file: File) => void;
   onRemoveAttachment?: (id: string) => void;
   onToggleParams?: () => void;
+  onToggleContext?: () => void;
+  contextOpen?: boolean;
+  onOpenRouting?: () => void;
+  routeLabel?: string;
+  documentMode?: boolean;
+  onToggleDocument?: () => void;
+  documentFormat?: DocumentFormatId;
+  onDocumentFormat?: (format: DocumentFormatId) => void;
 };
 
 export default function ChatComposer({
@@ -47,6 +59,14 @@ export default function ChatComposer({
   onAttach,
   onRemoveAttachment,
   onToggleParams,
+  onToggleContext,
+  contextOpen = false,
+  onOpenRouting,
+  routeLabel,
+  documentMode = false,
+  onToggleDocument,
+  documentFormat = "md",
+  onDocumentFormat,
 }: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -132,6 +152,36 @@ export default function ChatComposer({
   return (
     <div className="px-4 sm:px-6 pb-5 pt-2">
       <div className="max-w-3xl mx-auto flex flex-col gap-2">
+        {documentMode && onDocumentFormat ? (
+          <div
+            className="flex flex-wrap gap-1.5 px-1"
+            role="radiogroup"
+            aria-label="Document type"
+          >
+            {DOCUMENT_FORMATS.map((item) => {
+              const selected = documentFormat === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="radio"
+                  title={item.hint}
+                  aria-checked={selected}
+                  disabled={waiting}
+                  className={`inline-flex items-center px-2.5 py-1 rounded-xl font-label text-label-sm disabled:opacity-50 ${
+                    selected
+                      ? "bg-light-primary-soft/70 dark:bg-dark-primary-soft/40 text-light-primary dark:text-dark-primary"
+                      : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                  }`}
+                  onClick={() => onDocumentFormat(item.id)}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+
         {attachments.length > 0 ? (
           <div className="flex flex-wrap gap-2 px-1">
             {attachments.map((file) => (
@@ -196,7 +246,11 @@ export default function ChatComposer({
                 ref={ref}
                 rows={1}
                 value={value}
-                placeholder="Message Switchboard…"
+                placeholder={
+                  documentMode
+                    ? "Describe the document to generate…"
+                    : "Message Switchboard…"
+                }
                 aria-label="Message"
                 className="w-full resize-none overflow-hidden bg-transparent border-0 p-0 font-body text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-outline dark:placeholder:text-dark-outline focus:ring-0 focus:outline-none max-h-[200px]"
                 onChange={(e) => onChange(e.target.value)}
@@ -232,10 +286,51 @@ export default function ChatComposer({
                   </span>
                   Attach
                 </button>
+                {onToggleDocument ? (
+                  <button
+                    type="button"
+                    title="Generate a downloadable document"
+                    aria-label="Document"
+                    aria-pressed={documentMode}
+                    disabled={waiting}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl font-label text-label-sm disabled:opacity-50 ${
+                      documentMode
+                        ? "bg-light-primary-soft/70 dark:bg-dark-primary-soft/40 text-light-primary dark:text-dark-primary"
+                        : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                    }`}
+                    onClick={onToggleDocument}
+                  >
+                    <span
+                      className="material-symbols-outlined text-base"
+                      aria-hidden
+                    >
+                      description
+                    </span>
+                    Document
+                  </button>
+                ) : null}
+                {onOpenRouting ? (
+                  <button
+                    type="button"
+                    title="Change where prompts run"
+                    aria-haspopup="dialog"
+                    aria-label={`Change routing, currently ${routeLabel || "Auto"}`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm max-w-[12rem]"
+                    onClick={onOpenRouting}
+                  >
+                    <span
+                      className="material-symbols-outlined text-base"
+                      aria-hidden
+                    >
+                      alt_route
+                    </span>
+                    <span className="truncate">{routeLabel || "Auto"}</span>
+                  </button>
+                ) : null}
                 {onToggleParams ? (
                   <button
                     type="button"
-                    title="Routing & parameters"
+                    title="Model parameters"
                     aria-label="Model parameters"
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm"
                     onClick={onToggleParams}
@@ -246,7 +341,29 @@ export default function ChatComposer({
                     >
                       tune
                     </span>
-                    Route
+                    Params
+                  </button>
+                ) : null}
+                {onToggleContext ? (
+                  <button
+                    type="button"
+                    title="Context used for this chat"
+                    aria-label="Context panel"
+                    aria-pressed={contextOpen}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl font-label text-label-sm ${
+                      contextOpen
+                        ? "bg-light-primary-soft/70 dark:bg-dark-primary-soft/40 text-light-primary dark:text-dark-primary"
+                        : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                    }`}
+                    onClick={onToggleContext}
+                  >
+                    <span
+                      className="material-symbols-outlined text-base"
+                      aria-hidden
+                    >
+                      psychology_alt
+                    </span>
+                    Context
                   </button>
                 ) : null}
                 {uploading ? (
