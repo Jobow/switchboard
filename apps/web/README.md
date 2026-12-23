@@ -9,9 +9,11 @@ The UI proxies `/api/switchboard/*` to the FastAPI router (default `http://127.0
 - Sign-in only (MariaDB-backed sessions). Public signup is closed; an admin creates accounts.
 - Multi-turn chat with SSE streaming (`status` → `thinking` → `token` → `done`)
 - **Auto**, **Ollama**, **Unsloth**, and **Cloud** route labels, routing controls, and model parameters. Sampling follows live profile defaults unless the member sets a custom override.
-- Attachments (drag/drop + clipboard) and Time / Tokens footers
+- Attachments (drag/drop + clipboard), including PDF text extraction, and Time / Tokens footers. The live size cap comes from `/status` (default 512 KB; admins change it on Host).
+- **Context** panel for the packed budget, retrieved files, and thread summary
+- **Document** mode: generate a standalone draft and download Markdown, PDF, Word, HTML, or Text
 - Usage dashboard at `/usage` — members see only their own traffic; operators and admins see host totals
-- Host admin at `/admin` for `admin` / `operator` (users, routing, host, usage, audit). Operators view; admins mutate, reset passwords, and revoke sessions. Routing shows both local runtimes; Auto default local applies on the next request.
+- Host admin at `/admin` for `admin` / `operator` (users, routing, host, usage, audit). Operators view; admins mutate, reset passwords, revoke sessions, and set the upload cap. Routing shows both local runtimes; Auto default local applies on the next request.
 
 ## Setup
 
