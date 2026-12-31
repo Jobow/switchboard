@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import ResponseCard from "@/components/shared/ResponseCard";
 import BrandMark from "@/components/shared/BrandMark";
 import { apiFetch, profileLabel, routeLabel } from "@/lib/api";
@@ -121,8 +121,6 @@ export default function ChatApp() {
     token,
     onStop: () => stopRef.current(),
   });
-  loadThreadsRef.current = loadThreads;
-
   const { waiting, stop, streamAssistant } = useChatStream({
     routing,
     setMessages,
@@ -130,7 +128,10 @@ export default function ChatApp() {
     refreshMeta,
   });
 
-  stopRef.current = stop;
+  useLayoutEffect(() => {
+    loadThreadsRef.current = loadThreads;
+    stopRef.current = stop;
+  }, [loadThreads, stop]);
 
   const {
     attachments,

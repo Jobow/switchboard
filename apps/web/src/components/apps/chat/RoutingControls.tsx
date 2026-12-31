@@ -22,6 +22,9 @@ import { applyProfileDefaults, markSamplingOverride } from "@/lib/sampling";
 import { routeHealth } from "@/lib/routeChoice";
 import { useApp } from "@/context/AppContext";
 
+export const AUTO_ROUTE_HINT =
+  "Prefer local. Escalate to cloud when the prompt needs it. If every local slot is full, Auto overflows to cloud immediately.";
+
 export const ROUTE_OPTIONS: {
   value: RouteChoice;
   label: string;
@@ -32,7 +35,7 @@ export const ROUTE_OPTIONS: {
     value: "auto",
     label: "Auto",
     icon: "hub",
-    hint: "Prefer local. Escalate to cloud when the prompt needs it.",
+    hint: AUTO_ROUTE_HINT,
   },
   {
     value: "ollama",
@@ -127,7 +130,7 @@ export default function RoutingControls({
           [
             {
               title: "Auto",
-              hint: "Prefer local, then escalate to cloud.",
+              hint: AUTO_ROUTE_HINT,
               routes: ["auto"] as RouteChoice[],
             },
             {
@@ -159,6 +162,7 @@ export default function RoutingControls({
                     type="button"
                     disabled={busy}
                     aria-pressed={selected}
+                    aria-label={routeLabel(item.value)}
                     onClick={() => onChange({ ...value, route: item.value })}
                     className={`text-left rounded-lg border px-3 py-2.5 flex gap-3 transition-colors disabled:opacity-50 ${
                       selected
