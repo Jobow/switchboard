@@ -10,8 +10,14 @@ import httpx
 from switchboard.clients import ollama
 from switchboard.config import ContextConfig, SwitchboardConfig
 from switchboard.context.chunker import chunk_text
+from switchboard.context.followup import (
+    is_failed_document_stub,
+    needs_document_grounding,
+    retrieval_query_text,
+    should_pin_latest_draft,
+)
 from switchboard.context.packer import ContextPack, DocumentSnippet, pack_context
-from switchboard.context.retrieve import select_chunks
+from switchboard.context.retrieve import select_chunks, select_chunks_for_rewrite
 from switchboard.context.summarize import refresh_summary
 from switchboard.context.tokens import estimate_tokens
 from switchboard.messages import last_user_text
@@ -65,6 +71,15 @@ def retrieve_k_for_target(target: str, config: SwitchboardConfig) -> int:
     if target == "cloud":
         return config.context.retrieve_k_cloud
     return config.context.retrieve_k_local
+
+
+def _latest_assistant_text(messages: list[dict[str, str]]) -> str:
+    for item in reversed(messages):
+        if str(item.get("role") or "") == "assistant":
+            content = str(item.get("content") or "").strip()
+            if content and not is_failed_document_stub(content):
+                return content
+    return ""
 
 
 def build_chunk_records(
@@ -228,18 +243,35 @@ def assemble_route_context(
                         }
                     )
                 query = last_user_text(cleaned)
+                latest_draft = _latest_assistant_text(cleaned)
+                pin_draft = should_pin_latest_draft(query)
+                cover_source = needs_document_grounding(
+                    query, has_attachments=bool(chunks)
+                )
+                embed_query = retrieval_query_text(
+                    query, latest_draft if pin_draft else None
+                )
                 query_vecs = embed_texts(
-                    http_client, config=config, texts=[query]
+                    http_client, config=config, texts=[embed_query]
                 )
                 query_vec = query_vecs[0] if query_vecs else []
-                ranked = select_chunks(
-                    query_vec,
-                    [
-                        c.as_dict() if hasattr(c, "as_dict") else dict(c)
-                        for c in chunks
-                    ],
-                    top_k=retrieve_k_for_target(target, config),
-                )
+                chunk_dicts = [
+                    c.as_dict() if hasattr(c, "as_dict") else dict(c)
+                    for c in chunks
+                ]
+                top_k = retrieve_k_for_target(target, config)
+                if cover_source:
+                    ranked = select_chunks_for_rewrite(
+                        query_vec,
+                        chunk_dicts,
+                        top_k=max(top_k, len(chunk_dicts), 6),
+                    )
+                else:
+                    ranked = select_chunks(
+                        query_vec,
+                        chunk_dicts,
+                        top_k=top_k,
+                    )
                 for row in ranked:
                     docs.append(
                         DocumentSnippet(

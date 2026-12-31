@@ -17,7 +17,7 @@ def test_resolve_profile_defaults() -> None:
     code = resolve_profile(config, "code")
     concise = resolve_profile(config, "concise")
     unknown = resolve_profile(config, "nope")
-    assert chat.max_completion_tokens == 128
+    assert chat.max_completion_tokens == 512
     assert code.max_completion_tokens == 256
     assert concise.max_completion_tokens == 64
     assert unknown.name == "chat"

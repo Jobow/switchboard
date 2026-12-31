@@ -204,6 +204,14 @@ export default function ContextPanel({
               </div>
               <div>
                 <dt className="text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Latest draft
+                </dt>
+                <dd className="text-light-on-surface dark:text-dark-on-surface">
+                  {ctx.draft_pinned ? "Pinned" : "Not pinned"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   Thread summary
                 </dt>
                 <dd className="text-light-on-surface dark:text-dark-on-surface">

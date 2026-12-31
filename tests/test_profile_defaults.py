@@ -56,6 +56,7 @@ def test_settings_default_to_profile_sampling_until_override(settings) -> None:
     assert me.status_code == 200
     saved = me.json()["data"]["settings"]
     assert saved["sampling_override"] is False
+    assert saved["max_completion_tokens"] == 512
 
     updated = client.put(
         "/auth/settings",
@@ -84,3 +85,16 @@ def test_settings_default_to_profile_sampling_until_override(settings) -> None:
     assert overridden.status_code == 200
     assert overridden.json()["data"]["sampling_override"] is True
     assert overridden.json()["data"]["temperature"] == 0.9
+
+    again = client.put(
+        "/auth/settings",
+        json={
+            "route": "auto",
+            "profile": "code",
+            "temperature": 0.9,
+            "max_completion_tokens": 64,
+            "sampling_override": True,
+        },
+    )
+    assert again.status_code == 200
+    assert again.json()["data"]["max_completion_tokens"] == 64

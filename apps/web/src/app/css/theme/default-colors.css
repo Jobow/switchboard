@@ -1,35 +1,24 @@
 :root {
-  --color-info: #46caeb;
-  --color-success: #00ceb6;
-  --color-warning: #FFB900;
-  --color-error: #FF6692;  
-  --color-darkinfo: #223662;
+  --color-info: var(--color-primary);
+  --color-success: #15803d;
+  --color-warning: #b45309;
+  --color-error: #ba1a1a;
+  --color-darkinfo: #3a2a1c;
   --color-white: #fff;
-  --color-dark: #111c2d;
-  --color-border: #e0e6eb;
-  --color-darkborder: #333f55;
-  --color-link: #2a3547;
-  --color-muted: #EFF4FA;
-  --color-darkmuted: #2a3851;
-  --color-darklink: #7b8893;
-  --color-lightgray: #F8FAFD;
-  --color-darkgray: #1a2537;
-  --color-bodytext: #EFF4FAbf;
-  --color-primary: #00A1FF;
-  --color-secondary: #16CDC7;
-  --color-input: #e5e7eb;
-  --color-graymuted: #DECFDA;
-  /* --color-error-emphasis: #d5745b; */
-  /* --color-warning-emphasis: #d9941a; */
-  /* --color-success-emphasis: #10bd9d; */
-  /* --color-primary-emphasis: #4f73d9; */
-  /* --color-secondary-emphasis: #3ea2d9; */
-  /* --color-lightprimary: #00A1FF20; */
-  /* --color-lightsecondary: #16CDC720; */
-  /* --color-lightsuccess: #00ceb620; */
-  /* --color-lighterror: #fa896b20; */
-  /* --color-lightinfo: #46caeb1a; */
-  /* --color-lightwarning: #ffae1f20; */
+  --color-dark: #16110d;
+  --color-border: #d9cbbd;
+  --color-darkborder: #4a3b30;
+  --color-link: #2c2118;
+  --color-muted: #f6e6d3;
+  --color-darkmuted: #3a2a1c;
+  --color-darklink: #8a7462;
+  --color-lightgray: #f7f1e8;
+  --color-darkgray: #1c1611;
+  --color-bodytext: #f6e6d3bf;
+  --color-primary: #c56a12;
+  --color-secondary: #8a5a32;
+  --color-input: #d9cbbd;
+  --color-graymuted: #eadfd1;
 
   /* Light Variants */
   --color-lightprimary: color-mix(
@@ -80,34 +69,34 @@
   --color-info-emphasis: color-mix(in oklab, var(--color-info) 80%, black);
 
   /* common var for dark&light */
-  --color-charcoal: #2a3547;
-  --color-customdark: #111c2d;
-  --color-defaultBorder: #e0e6eb;
-  --color-slateGray: #EFF4FAbf;
-  --color-breadcrumbColor: #16CDC720;
+  --color-charcoal: #2c2118;
+  --color-customdark: #16110d;
+  --color-defaultBorder: #d9cbbd;
+  --color-slateGray: #5c4a3abf;
+  --color-breadcrumbColor: #c56a1220;
 
-  --shadow-md: 0px 1px 4px 0px rgba(133, 146, 173, 0.2);
+  --shadow-md: 0px 1px 4px 0px rgba(44, 33, 24, 0.12);
 
   /* shadCN Compnent */
 
   --radius: 10px;
-  --background: #ffff;
+  --background: #fffaf4;
   --foreground: var(--color-link);
-  --card: var(--color-white);
+  --card: #fffaf4;
   --card-foreground: var(--color-link);
-  --popover: var(--color-white);
+  --popover: #fffaf4;
   --popover-foreground: var(--color-link);
   --primary: var(--color-primary);
   --primary-foreground: var(--color-white);
   --secondary: var(--color-secondary);
   --secondary-foreground: var(--color-white);
-  --muted: #f5f5f5;
-  --muted-foreground: #737373;
+  --muted: #f3eadf;
+  --muted-foreground: #5c4a3a;
   --accent: var(--color-lightprimary);
   --accent-foreground: var(--color-primary);
   --destructive: var(--color-error);
   --destructive-foreground: var(--color-white);
-  --border: #e5e5e5;
+  --border: #d9cbbd;
   --input: var(--color-input);
   --ring: var(--color-lightprimary);
   --chart-1: var(--color-primary);
@@ -115,12 +104,12 @@
   --chart-3: var(--color-success);
   --chart-4: var(--color-warning);
   --chart-5: var(--color-error);
-  --sidebar: var(--color-white);
+  --sidebar: #fffaf4;
   --sidebar-foreground: var(--color-link);
   --sidebar-primary: var(--color-primary);
   --sidebar-primary-foreground: var(--color-white);
   --sidebar-accent: var(--color-lightprimary);
   --sidebar-accent-foreground: var(--color-primary);
-  --sidebar-border: #e5e5e5;
-  --sidebar-ring: #a1a1a1;
+  --sidebar-border: #d9cbbd;
+  --sidebar-ring: #7a6554;
 }

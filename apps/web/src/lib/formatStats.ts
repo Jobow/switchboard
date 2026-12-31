@@ -1,3 +1,16 @@
+export function formatUsd(amount: number | undefined | null): string {
+  if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) {
+    return "—";
+  }
+  if (amount === 0) {
+    return "$0.00";
+  }
+  if (amount < 0.01) {
+    return `$${amount.toFixed(6).replace(/0+$/, "").replace(/\.$/, "")}`;
+  }
+  return `$${amount.toFixed(2)}`;
+}
+
 export function formatLatency(ms: number | undefined): string | null {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) {
     return null;

@@ -1,11 +1,6 @@
 @import "tailwindcss";
-@import "./app.css";
-@import "./layouts/container.css" layer(utilities);
-@import "./layouts/sidebar.css" layer(utilities);
-@import "./layouts/header.css" layer(utilities);
 @import "./theme/default-colors.css" layer(utilities);
 @import "./theme/dark-colors.css" layer(utilities);
-@import "./override/reboot.css" layer(utilities);
 @import "./stitch-theme.css";
 @import "./theme/color-themes.css";
 @import "tw-animate-css";
@@ -35,8 +30,8 @@ body {
   --shadow-sm: 0 0.125rem 0.25rem rgba(0, 0, 0, 0.075);
   --shadow-btn-shadow: rgba(0, 0, 0, 0.05) 0 9px 17.5px;
   --shadow-boxShadow: 7px 7px 10px rgba(0, 0, 0, 0.03);
-  --shadow-3xl: 0px 1px 4px 0px rgba(133, 146, 173, 0.2);
-  --shadow-md: 0px 1px 4px 0px rgba(133, 146, 173, 0.2);
+  --shadow-3xl: 0px 1px 4px 0px rgba(44, 33, 24, 0.12);
+  --shadow-md: 0px 1px 4px 0px rgba(44, 33, 24, 0.12);
 
   --radius-sm: 4px;
   --radius-md: 7px;
@@ -127,12 +122,6 @@ body {
 
 @utility text-ld {
   @apply text-link dark:text-darklink;
-}
-
-@layer components {
-  .container {
-    @apply !max-w-[1400px];
-  }
 }
 
 @layer base {

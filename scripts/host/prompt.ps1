@@ -1,4 +1,4 @@
-# Route one prompt through the local switchboard venv (no Cursor/MCP).
+# Route one prompt through the local Switchboard venv.
 param(
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$PromptArgs

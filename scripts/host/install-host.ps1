@@ -42,6 +42,12 @@ if (Test-Path (Join-Path $ollamaDir "ollama.exe")) {
 [System.Environment]::SetEnvironmentVariable("OLLAMA_KEEP_ALIVE", "-1", "User")
 $env:OLLAMA_KEEP_ALIVE = "-1"
 Write-Host "===== OLLAMA_KEEP_ALIVE=-1 (User) ====="
+[System.Environment]::SetEnvironmentVariable("OLLAMA_NUM_PARALLEL", "4", "User")
+$env:OLLAMA_NUM_PARALLEL = "4"
+Write-Host "===== OLLAMA_NUM_PARALLEL=4 (User) ====="
+if (Get-Command ollama -ErrorAction SilentlyContinue) {
+    & (Join-Path $PSScriptRoot "set-ollama-parallel.ps1") -Parallel 4
+}
 
 # Pull base weights from Modelfile FROM (configured [ollama].model is often a local alias).
 $baseModel = "qwen2.5:1.5b"

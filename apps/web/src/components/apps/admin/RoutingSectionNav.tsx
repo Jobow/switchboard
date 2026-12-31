@@ -3,7 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { SECTIONS, activeSectionId } from "@/lib/adminRouting";
 
-const SECTION_MARKER = 128;
+function sectionMarker() {
+  const raw = getComputedStyle(document.documentElement).getPropertyValue("--admin-header-h");
+  const header = Number.parseInt(raw, 10);
+  return Number.isFinite(header) ? header + 48 : 160;
+}
 
 function findScrollParent(node: HTMLElement | null): HTMLElement | null {
   let current = node?.parentElement ?? null;
@@ -27,7 +31,7 @@ function sectionTops(root: HTMLElement | null) {
 }
 
 function readActive(root: HTMLElement | null): (typeof SECTIONS)[number][0] {
-  return activeSectionId(sectionTops(root), SECTION_MARKER) as (typeof SECTIONS)[number][0];
+  return activeSectionId(sectionTops(root), sectionMarker()) as (typeof SECTIONS)[number][0];
 }
 
 export default function RoutingSectionNav() {
@@ -63,7 +67,7 @@ export default function RoutingSectionNav() {
   return (
     <nav
       aria-label="Routing sections"
-      className="sticky top-0 z-20 -mx-1 mb-4 flex flex-wrap gap-1 rounded-xl border border-border/70 bg-lightgray/95 px-1 py-1 backdrop-blur dark:bg-dark/95"
+      className="sticky top-[var(--admin-header-h,9rem)] z-10 flex flex-wrap gap-3 border-b border-light-outline-variant/50 dark:border-dark-outline-variant/50 bg-[color-mix(in_oklab,var(--color-light-background)_88%,transparent)] dark:bg-[color-mix(in_oklab,var(--color-dark-background)_88%,transparent)] py-2 backdrop-blur-md"
     >
       {SECTIONS.map(([id, label]) => {
         const current = active === id;
@@ -71,11 +75,11 @@ export default function RoutingSectionNav() {
           <button
             key={id}
             type="button"
-            aria-current={current ? "true" : undefined}
-            className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+            aria-current={current ? "location" : undefined}
+            className={`rounded-md px-1 py-1 text-sm font-medium transition-colors ${
               current
-                ? "bg-primary text-white"
-                : "text-darklink hover:bg-muted/70 hover:text-dark dark:hover:text-white"
+                ? "text-light-primary dark:text-dark-primary underline underline-offset-4"
+                : "text-darklink hover:text-dark dark:hover:text-white"
             }`}
             onClick={() => {
               pinned.current = id;

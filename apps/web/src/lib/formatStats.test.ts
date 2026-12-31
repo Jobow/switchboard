@@ -3,6 +3,7 @@ import {
   formatElapsed,
   formatLatency,
   formatTokenUsage,
+  formatUsd,
 } from "./formatStats";
 
 describe("formatStats", () => {
@@ -25,5 +26,12 @@ describe("formatStats", () => {
     expect(formatTokenUsage({ completion_tokens: 12 })).toBe("12 out");
     expect(formatTokenUsage({})).toBeNull();
     expect(formatTokenUsage({ prompt_tokens: 0, completion_tokens: 0 })).toBeNull();
+  });
+
+  it("formats estimated dollar cost", () => {
+    expect(formatUsd(0)).toBe("$0.00");
+    expect(formatUsd(0.000057)).toBe("$0.000057");
+    expect(formatUsd(1.2)).toBe("$1.20");
+    expect(formatUsd(undefined)).toBe("—");
   });
 });

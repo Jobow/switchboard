@@ -37,6 +37,9 @@ services:
       # Override loopback Ollama URL from config for containers:
       SWITCHBOARD_OLLAMA_BASE_URL: http://host.docker.internal:11434
       SWITCHBOARD_UNSLOTH_BASE_URL: http://host.docker.internal:8008
+      # Host Ollama parallel count, shown on Admin → Host.
+      # compose-up.ps1 interpolates repo-root .env and copies Windows User OLLAMA_NUM_PARALLEL.
+      SWITCHBOARD_OLLAMA_NUM_PARALLEL: ${SWITCHBOARD_OLLAMA_NUM_PARALLEL:-${OLLAMA_NUM_PARALLEL:-}}
     volumes:
       - ../config:/app/config:ro
       - ../data/audit:/app/data/audit

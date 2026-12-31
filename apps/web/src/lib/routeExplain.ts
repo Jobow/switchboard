@@ -13,15 +13,31 @@ const REASON_LABELS: Record<string, string> = {
   cloud_down: "cloud unavailable",
 };
 
+function fallbackRoute(explain: RouteExplain): string {
+  const from = explain.failed_side
+    ? `fell back from ${routeDisplayLabel(explain.failed_side)}`
+    : "fell back";
+  const reason =
+    explain.fallback_reason === "ttft_timeout"
+      ? "first token timeout"
+      : explain.fallback_reason === "analysis_restatement"
+        ? "restated the file"
+        : explain.fallback_reason === "local_busy"
+          ? "local slots busy"
+          : "local error";
+  return `${from} · ${reason}`;
+}
+
 export function formatRouteExplain(explain: RouteExplain | undefined): string | null {
   if (!explain) return null;
   const reasons = (explain.reasons || [])
     .map((key) => REASON_LABELS[key] || key)
     .filter(Boolean);
   const forced = (explain.reasons || []).includes("forced");
+  const fallback = Boolean(explain.fallback);
   // Forced routes always report score 0 — don't imply a failed auto policy.
   const scoreBit =
-    forced
+    forced || fallback
       ? ""
       : typeof explain.score === "number" && typeof explain.threshold === "number"
         ? explain.score >= explain.threshold
@@ -57,11 +73,21 @@ export function formatRouteExplain(explain: RouteExplain | undefined): string | 
         .join(", ")
     : "";
   const contextSuffix = contextBit ? ` · ${contextBit}` : "";
-  if (reasons.length === 0 && !scoreBit && !skipped && !contextBit) {
+  if (
+    reasons.length === 0 &&
+    !scoreBit &&
+    !skipped &&
+    !contextBit &&
+    !fallback
+  ) {
     return explain.chosen ? `Route: ${routeDisplayLabel(explain.chosen)}` : null;
   }
-  const why = reasons.length > 0 ? reasons.join(" + ") : "policy";
-  return `Why: ${routeDisplayLabel(explain.chosen || "auto")} — ${why}${scoreBit}${skipped}${contextSuffix}`;
+  const detail = fallback
+    ? fallbackRoute(explain)
+    : reasons.length > 0
+      ? reasons.join(" + ")
+      : "no score signals";
+  return `Route: ${routeDisplayLabel(explain.chosen || "auto")} — ${detail}${scoreBit}${skipped}${contextSuffix}`;
 }
 
 /** Rough completion-token estimate from streamed text (marked est. in UI). */

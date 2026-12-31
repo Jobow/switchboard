@@ -15,7 +15,6 @@ dist
 build
 data/checkpoints
 data/checkpoints_gguf
-data/datasets
 data/runs
 data/audit
 data/app.sqlite

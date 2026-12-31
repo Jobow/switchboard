@@ -50,6 +50,15 @@ describe("applyRoutingPreset", () => {
   });
 });
 
+describe("chat default length", () => {
+  it("uses Medium as the chat profile and routing default", () => {
+    expect(PROFILE_TOKEN_CAPS.chat).toBe(512);
+    expect(DEFAULT_ROUTING.max_completion_tokens).toBe(512);
+    expect(PROFILE_TOKEN_CAPS.code).toBe(256);
+    expect(PROFILE_TOKEN_CAPS.concise).toBe(64);
+  });
+});
+
 describe("matchRoutingPreset", () => {
   it("returns the matching preset id", () => {
     expect(matchRoutingPreset(applyRoutingPreset(base, "precise"))).toBe(
@@ -96,7 +105,7 @@ describe("reply length", () => {
     expect(tokensForReplyLength("long")).toBe(REPLY_LENGTHS.long);
     expect(REPLY_LENGTHS.short).toBe(128);
     expect(REPLY_LENGTHS.medium).toBe(512);
-    expect(REPLY_LENGTHS.long).toBe(1024);
+    expect(REPLY_LENGTHS.long).toBe(2048);
   });
 
   it("picks the nearest length bucket", () => {

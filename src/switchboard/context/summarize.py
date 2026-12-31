@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from switchboard.context.followup import is_failed_document_stub
 from switchboard.context.tokens import estimate_tokens
 
 SummarizeFn = Callable[[str], str]
@@ -68,7 +69,9 @@ def build_summary_prompt(
         lines.append(f"{role}: {content[:1200]}")
     lines.append(
         "\nWrite an updated concise summary of the conversation so far. "
-        "Keep facts, decisions, and open questions. No preamble."
+        "Keep facts, decisions, open questions, and the latest assistant draft. "
+        "Prefer that latest draft over earlier failed or placeholder attempts. "
+        "No preamble."
     )
     return "\n".join(lines)
 
@@ -79,7 +82,7 @@ def extractive_fallback_summary(
     max_chars: int = 1200,
 ) -> str:
     """Deterministic summary when the model call is unavailable."""
-    parts: list[str] = []
+    turns: list[tuple[str, str]] = []
     for item in messages:
         role = str(item.get("role") or "")
         if role not in {"user", "assistant"}:
@@ -87,11 +90,24 @@ def extractive_fallback_summary(
         content = str(item.get("content") or "").strip()
         if not content:
             continue
-        parts.append(f"{role}: {content[:240]}")
-    joined = " | ".join(parts)
-    if len(joined) > max_chars:
-        return joined[: max_chars - 1] + "…"
-    return joined
+        turns.append((role, content))
+    last_assistant = -1
+    for index in range(len(turns) - 1, -1, -1):
+        if turns[index][0] != "assistant":
+            continue
+        if is_failed_document_stub(turns[index][1]):
+            continue
+        last_assistant = index
+        break
+    parts: list[str] = []
+    for index, (role, content) in enumerate(turns):
+        head = 800 if index == last_assistant else 240
+        parts.append(f"{role}: {content[:head]}")
+    while parts and len(" | ".join(parts)) > max_chars:
+        if len(parts) == 1:
+            return parts[0][: max(0, max_chars - 1)] + "…"
+        parts.pop(0)
+    return " | ".join(parts)
 
 
 def refresh_summary(

@@ -41,6 +41,7 @@ class RouteResult:
     escalation_skipped: str | None
     fallback: bool = False
     failed_side: str | None = None
+    fallback_reason: str | None = None
     score: int | None = None
     threshold: int | None = None
     reasons: tuple[str, ...] = ()
@@ -52,7 +53,12 @@ class RouteResult:
             "score": self.score,
             "threshold": self.threshold,
             "reasons": list(self.reasons),
+            "fallback": self.fallback,
         }
+        if self.failed_side:
+            payload["failed_side"] = self.failed_side
+        if self.fallback_reason:
+            payload["fallback_reason"] = self.fallback_reason
         if self.escalation_skipped:
             payload["escalation_skipped"] = self.escalation_skipped
         if self.context:
@@ -71,6 +77,7 @@ class RouteResult:
             "escalation_skipped": self.escalation_skipped,
             "fallback": self.fallback,
             "failed_side": self.failed_side,
+            "fallback_reason": self.fallback_reason,
             "score": self.score,
             "threshold": self.threshold,
             "reasons": list(self.reasons),

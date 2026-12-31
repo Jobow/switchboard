@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import threading
 import time
 from collections.abc import Iterator
@@ -19,7 +20,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from switchboard.audit import append_audit, read_audit
 from switchboard.auth import token_fingerprint, verify_bearer
-from switchboard.config import ALLOWED_PROFILES, SwitchboardConfig, load_config
+from switchboard.config import ALLOWED_PROFILES, MAX_INFLIGHT, SwitchboardConfig, load_config
 from switchboard.directory import AccountUser, TeamDirectory, UserSettings
 from switchboard.gate import GateFullError, RouteGate
 from switchboard.maria_store import MariaDirectory
@@ -46,6 +47,38 @@ from switchboard.uploads import (
 from switchboard.clients import ollama as ollama_client
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _audit_decision_fields(
+    *,
+    requested_route: str,
+    force_cloud: bool,
+    score: int | None = None,
+    threshold: int | None = None,
+    reasons: list[str] | tuple[str, ...] | None = None,
+    fallback: bool | None = None,
+    fallback_reason: str | None = None,
+    escalation_skipped: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "requested_route": requested_route,
+        "force_cloud": force_cloud,
+        "score": score,
+        "threshold": threshold,
+        "reasons": list(reasons) if reasons is not None else None,
+        "fallback": fallback,
+        "fallback_reason": fallback_reason,
+        "escalation_skipped": escalation_skipped,
+    }
+
+
+def _explain_reasons(explain: dict[str, Any] | None) -> list[str] | None:
+    if not isinstance(explain, dict):
+        return None
+    raw = explain.get("reasons")
+    if not isinstance(raw, list):
+        return None
+    return [str(item) for item in raw]
 
 UI_ORIGIN_LOCALHOST = "http://localhost:3000"
 UI_ORIGIN_LOOPBACK = "http://127.0.0.1:3000"
@@ -85,6 +118,7 @@ class RouteRequest(BaseModel):
     max_completion_tokens: int | None = None
     thread_id: str | None = None
     attachment_ids: list[str] | None = None
+    force_cloud: bool = False
 
     @field_validator("attachment_ids")
     @classmethod
@@ -103,6 +137,8 @@ class RouteRequest(BaseModel):
             raise ValueError("temperature must be between 0 and 2")
         if self.max_completion_tokens is not None and not 1 <= self.max_completion_tokens <= 4096:
             raise ValueError("max_completion_tokens must be from 1 to 4096")
+        if self.force_cloud and self.route != "cloud":
+            raise ValueError("force_cloud requires route cloud")
         if self.messages:
             return self
         if self.prompt and self.prompt.strip():
@@ -131,7 +167,7 @@ class SettingsBody(BaseModel):
     route: str = "auto"
     profile: str = "chat"
     temperature: float = 0.4
-    max_completion_tokens: int = 128
+    max_completion_tokens: int = 512
     sampling_override: bool = False
 
     @model_validator(mode="after")
@@ -201,10 +237,8 @@ def create_app(
     if shared_client is None:
         shared_client = httpx.Client(
             limits=httpx.Limits(
-                max_connections=settings.local_inflight + settings.cloud_inflight + 8,
-                max_keepalive_connections=settings.local_inflight
-                + settings.cloud_inflight
-                + 4,
+                max_connections=MAX_INFLIGHT * 2 + 8,
+                max_keepalive_connections=MAX_INFLIGHT * 2 + 4,
             ),
             timeout=httpx.Timeout(settings.ollama_timeout_s, connect=10.0),
         )
@@ -224,12 +258,43 @@ def create_app(
         nonlocal limiter, login_limiter, gate
         limiter = RateLimiter(requests_per_minute=cfg.rate_limit_per_minute)
         login_limiter = RateLimiter(requests_per_minute=cfg.rate_limit_per_minute)
-        gate = RouteGate(
+        gate.resize(
             local_inflight=cfg.local_inflight,
             cloud_inflight=cfg.cloud_inflight,
         )
         app.state.settings = cfg
         app.state.gate = gate
+
+    def _parse_parallel(raw: str | None) -> int | None:
+        if raw is None:
+            return None
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            value = int(text)
+        except ValueError:
+            return None
+        return value if value >= 1 else None
+
+    def _ollama_num_parallel() -> int | None:
+        primary = _parse_parallel(os.environ.get("SWITCHBOARD_OLLAMA_NUM_PARALLEL"))
+        if primary is not None:
+            return primary
+        return _parse_parallel(os.environ.get("OLLAMA_NUM_PARALLEL"))
+
+    def _host_admin_document() -> dict[str, Any]:
+        doc = runtime.host_document()
+        live_gate: RouteGate = app.state.gate
+        occupancy = live_gate.occupancy()
+        parallel = _ollama_num_parallel()
+        local_slots = int(occupancy["local_inflight"])
+        live = {
+            **occupancy,
+            "ollama_num_parallel": parallel,
+            "slots_match_ollama": parallel is not None and parallel == local_slots,
+        }
+        return {**doc, "live": live}
 
     runtime.subscribe(_on_config_reload)
 
@@ -376,7 +441,16 @@ def create_app(
         ):
             data = cached["data"]
         else:
-            data = summarize_audit(audit_dir, user_id=scope_user)
+            live = _settings()
+            data = summarize_audit(
+                audit_dir,
+                user_id=scope_user,
+                pricing_currency=live.pricing_currency,
+                cloud_input_per_million=live.cloud_input_per_million,
+                cloud_output_per_million=live.cloud_output_per_million,
+                local_input_per_million=live.local_input_per_million,
+                local_output_per_million=live.local_output_per_million,
+            )
             metrics_cache[cache_key] = {"data": data, "at": now}
         return {
             "success": True,
@@ -471,16 +545,19 @@ def create_app(
         user_id = getattr(request.state, "user_id", "")
         if not user_id:
             raise HTTPException(status_code=401, detail="unauthorized")
-        saved = accounts.save_settings(
-            user_id,
-            UserSettings(
-                route=body.route,
-                profile=body.profile,
-                temperature=body.temperature,
-                max_completion_tokens=body.max_completion_tokens,
-                sampling_override=body.sampling_override,
-            ),
-        )
+        try:
+            saved = accounts.save_settings(
+                user_id,
+                UserSettings(
+                    route=body.route,
+                    profile=body.profile,
+                    temperature=body.temperature,
+                    max_completion_tokens=body.max_completion_tokens,
+                    sampling_override=body.sampling_override,
+                ),
+            )
+        except CredentialError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
         return {"success": True, "data": saved.as_dict(), "error": None}
 
     def _owner(request: Request) -> str:
@@ -721,6 +798,10 @@ def create_app(
                 latency_ms=(time.perf_counter() - started) * 1000,
                 user_id=actor_id,
                 username=actor_name,
+                **_audit_decision_fields(
+                    requested_route=body.route,
+                    force_cloud=body.force_cloud,
+                ),
             )
             return {"success": False, "data": None, "error": str(exc)}
         append_audit(
@@ -738,6 +819,16 @@ def create_app(
             completion_tokens=result.completion_tokens,
             user_id=actor_id,
             username=actor_name,
+            **_audit_decision_fields(
+                requested_route=body.route,
+                force_cloud=body.force_cloud,
+                score=result.score,
+                threshold=result.threshold,
+                reasons=result.reasons,
+                fallback=result.fallback,
+                fallback_reason=result.fallback_reason,
+                escalation_skipped=result.escalation_skipped,
+            ),
         )
         payload = result.as_dict()
         payload["profile"] = body.profile
@@ -764,6 +855,12 @@ def create_app(
             success = False
             error_message = ""
             stream = None
+            decision_score: int | None = None
+            decision_threshold: int | None = None
+            decision_reasons: list[str] | None = None
+            decision_fallback: bool | None = None
+            decision_fallback_reason: str | None = None
+            decision_skipped: str | None = None
             # Iterate the sync router on a worker thread so next()/Ollama waits
             # do not block the event loop (SSE heartbeats must flush promptly).
             loop = asyncio.get_running_loop()
@@ -836,6 +933,34 @@ def create_app(
                         yield _sse({"type": "error", "message": error_message})
                         break
                     event = value
+                    if event.get("type") in {"status", "meta", "done"}:
+                        explain = event.get("explain")
+                        if isinstance(explain, dict):
+                            if isinstance(explain.get("score"), int):
+                                decision_score = explain["score"]
+                            if isinstance(explain.get("threshold"), int):
+                                decision_threshold = explain["threshold"]
+                            reasons = _explain_reasons(explain)
+                            if reasons is not None:
+                                decision_reasons = reasons
+                            skipped = explain.get("escalation_skipped")
+                            if skipped:
+                                decision_skipped = str(skipped)
+                            if explain.get("fallback_reason"):
+                                decision_fallback_reason = str(explain["fallback_reason"])
+                        if "fallback" in event:
+                            decision_fallback = bool(event.get("fallback"))
+                        elif isinstance(explain, dict) and "fallback" in explain:
+                            decision_fallback = bool(explain.get("fallback"))
+                        if event.get("fallback_reason"):
+                            decision_fallback_reason = str(event.get("fallback_reason"))
+                        if event.get("escalation_skipped"):
+                            decision_skipped = str(event.get("escalation_skipped"))
+                        attempted = str(event.get("route") or "").strip()
+                        if attempted in {"ollama", "unsloth", "cloud"}:
+                            final_route = attempted
+                        if event.get("model"):
+                            final_model = str(event.get("model") or final_model)
                     if event.get("type") == "done":
                         success = True
                         final_route = str(event.get("route") or final_route)
@@ -846,6 +971,7 @@ def create_app(
                         error_message = str(event.get("message") or "error")
                     if event.get("type") == "meta":
                         event = {**event, "profile": body.profile}
+                        final_route = str(event.get("route") or final_route)
                     yield _sse(event)
                     await asyncio.sleep(0)
             finally:
@@ -900,6 +1026,16 @@ def create_app(
                     completion_tokens=completion_tokens or None,
                     user_id=actor_id,
                     username=actor_name,
+                    **_audit_decision_fields(
+                        requested_route=body.route,
+                        force_cloud=body.force_cloud,
+                        score=decision_score,
+                        threshold=decision_threshold,
+                        reasons=decision_reasons,
+                        fallback=decision_fallback,
+                        fallback_reason=decision_fallback_reason,
+                        escalation_skipped=decision_skipped,
+                    ),
                 )
 
         return StreamingResponse(
@@ -1109,7 +1245,7 @@ def create_app(
     @app.get("/admin/host")
     def admin_get_host(request: Request) -> dict[str, Any]:
         _require_roles(request, OPS_ROLES)
-        return {"success": True, "data": runtime.host_document(), "error": None}
+        return {"success": True, "data": _host_admin_document(), "error": None}
 
     @app.put("/admin/host")
     def admin_put_host(
@@ -1117,13 +1253,14 @@ def create_app(
     ) -> dict[str, Any]:
         _require_roles(request, ADMIN_ROLES)
         try:
-            data = runtime.update_host(
+            runtime.update_host(
                 payload,
                 directory=directory,
                 updated_by=str(getattr(request.state, "user_id", "") or None),
             )
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        data = _host_admin_document()
         actor_id, actor_name = _audit_actor(request)
         append_audit(
             audit_dir=audit_dir,
@@ -1142,10 +1279,11 @@ def create_app(
     @app.post("/admin/host/reset")
     def admin_reset_host(request: Request) -> dict[str, Any]:
         _require_roles(request, ADMIN_ROLES)
-        data = runtime.reset_host(
+        runtime.reset_host(
             directory=directory,
             updated_by=str(getattr(request.state, "user_id", "") or None),
         )
+        data = _host_admin_document()
         actor_id, actor_name = _audit_actor(request)
         append_audit(
             audit_dir=audit_dir,

@@ -1,4 +1,5 @@
 export type ColorThemeId =
+  | "warm"
   | "indigo"
   | "emerald"
   | "violet"
@@ -19,9 +20,17 @@ export type ColorThemeMeta = {
 };
 
 export const COLOR_THEME_STORAGE_KEY = "switchboard.colorTheme";
-export const DEFAULT_COLOR_THEME: ColorThemeId = "indigo";
+export const DEFAULT_COLOR_THEME: ColorThemeId = "warm";
 
 export const COLOR_THEMES: readonly ColorThemeMeta[] = [
+  {
+    id: "warm",
+    name: "Warm",
+    description: "Warm ink rail and amber accents",
+    railSwatch: "#2c2118",
+    accentSwatch: "#c56a12",
+    softSwatch: "#f6e6d3",
+  },
   {
     id: "indigo",
     name: "Indigo",
@@ -120,4 +129,4 @@ export function persistColorTheme(theme: ColorThemeId): void {
  * Inline script run in <head> before hydration so the saved theme is applied
  * immediately without a flash of the default palette.
  */
-export const COLOR_THEME_INIT_SCRIPT = `(function(){try{var k="${COLOR_THEME_STORAGE_KEY}";var v=localStorage.getItem(k);var ok={"emerald":1,"violet":1,"amber":1,"rose":1,"slate":1};if(v&&ok[v]){document.documentElement.setAttribute("data-color-theme",v);}}catch(e){}})();`;
+export const COLOR_THEME_INIT_SCRIPT = `(function(){try{var k="${COLOR_THEME_STORAGE_KEY}";var v=localStorage.getItem(k);var ok={"indigo":1,"emerald":1,"violet":1,"amber":1,"rose":1,"slate":1};if(v&&ok[v]){document.documentElement.setAttribute("data-color-theme",v);}}catch(e){}})();`;

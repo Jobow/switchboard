@@ -6,6 +6,7 @@ import { Icon } from "@iconify/react";
 import FullLogo from "@/app/(dashboard)/layout/shared/logo/FullLogo";
 import CardBox from "@/components/shared/CardBox";
 import ColorThemePicker from "@/components/shared/ColorThemePicker";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -38,7 +39,7 @@ export default function AuthScreen() {
   }
 
   return (
-    <div className="min-h-dvh w-full flex flex-col justify-center items-center px-4 py-10 bg-gradient-to-br from-light-surface-container-low via-background to-lightprimary/45 dark:from-darkgray dark:via-dark dark:to-darkmuted relative">
+    <div className="min-h-dvh w-full flex flex-col justify-center items-center px-4 py-10 sb-atmosphere relative">
       <div className="absolute top-4 right-4 z-20 flex items-center gap-2">
         <ColorThemePicker variant="icon" align="end" />
         <button
@@ -61,7 +62,7 @@ export default function AuthScreen() {
       </div>
 
       <div className="w-full max-w-[420px]">
-        <CardBox className="border border-border/80 shadow-lg !p-7 sm:!p-8">
+        <CardBox className="!p-6 sm:!p-7">
           <div className="flex flex-col items-center text-center mb-7">
             <FullLogo />
             <h1 className="mt-5 text-xl font-semibold tracking-tight text-dark dark:text-white">
@@ -133,18 +134,9 @@ export default function AuthScreen() {
             </div>
 
             {error ? (
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-xl border border-error/30 bg-lighterror/70 dark:bg-error/15 px-3.5 py-2.5 text-sm text-error"
-              >
-                <Icon
-                  icon="solar:danger-circle-linear"
-                  height={18}
-                  width={18}
-                  className="shrink-0 mt-0.5"
-                />
-                <span>{error}</span>
-              </div>
+              <Alert variant="lighterror">
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
             ) : null}
 
             <Button type="submit" className="w-full mt-1 h-10 rounded-xl" disabled={busy}>

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 from switchboard.config import SwitchboardConfig
 
@@ -203,11 +203,3 @@ def decide_route(
         threshold=breakdown.threshold,
         reasons=breakdown.reasons,
     )
-
-
-def decision_as_dict(decision: RouteDecision) -> dict[str, object]:
-    """Serialize without dataclasses dependency at call sites."""
-    return asdict(decision) | {
-        "reasons": list(decision.reasons),
-        "escalation_skipped": decision.escalation_skipped,
-    }

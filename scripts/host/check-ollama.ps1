@@ -11,6 +11,14 @@ if (Test-Path (Join-Path $ollamaDir "ollama.exe")) {
 Write-Host "===== ollama --version ====="
 ollama --version
 
+Write-Host "===== OLLAMA_NUM_PARALLEL ====="
+$userParallel = [System.Environment]::GetEnvironmentVariable("OLLAMA_NUM_PARALLEL", "User")
+Write-Host ("User=" + $(if ($userParallel) { $userParallel } else { "(unset)" }))
+Write-Host ("Process=" + $(if ($env:OLLAMA_NUM_PARALLEL) { $env:OLLAMA_NUM_PARALLEL } else { "(unset)" }))
+
+Write-Host "===== ollama ps ====="
+ollama ps
+
 Write-Host "===== http://127.0.0.1:11434 ====="
 $body = Invoke-RestMethod -Uri "http://127.0.0.1:11434" -TimeoutSec 8
 Write-Host $body

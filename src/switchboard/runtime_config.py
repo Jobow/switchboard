@@ -7,7 +7,7 @@ import threading
 from dataclasses import replace
 from typing import Any, Callable
 
-from switchboard.config import ProfileConfig, SwitchboardConfig
+from switchboard.config import MAX_INFLIGHT, ProfileConfig, SwitchboardConfig
 
 ROUTING_KEY = "routing"
 HOST_KEY = "host"
@@ -16,6 +16,12 @@ RESTART_REQUIRED_ROUTING = frozenset(
     {"unsloth_hf_model", "unsloth_load_in_4bit", "unsloth_max_seq_length"}
 )
 ALLOWED_LOCAL_BACKENDS = frozenset({"ollama", "unsloth"})
+HOST_CONCURRENCY_KEYS = (
+    "local_inflight",
+    "cloud_inflight",
+    "auto_overflow_when_busy",
+    "auto_overflow_wait_seconds",
+)
 
 
 def _positive_int(value: Any, *, name: str) -> int:
@@ -25,6 +31,13 @@ def _positive_int(value: Any, *, name: str) -> int:
         raise ValueError(f"{name} must be a positive integer") from exc
     if number < 1:
         raise ValueError(f"{name} must be a positive integer")
+    return number
+
+
+def _inflight_int(value: Any, *, name: str) -> int:
+    number = _positive_int(value, name=name)
+    if number > MAX_INFLIGHT:
+        raise ValueError(f"{name} must be between 1 and {MAX_INFLIGHT}")
     return number
 
 
@@ -68,7 +81,7 @@ class RuntimeConfigStore:
                 cfg = _apply_routing(cfg, routing)
                 self._routing_source = "db"
             if isinstance(host, dict):
-                cfg = _apply_host(cfg, host)
+                cfg = _apply_host(cfg, _clamp_overlay_inflight(host))
                 self._host_source = "db"
             self._swap(cfg)
 
@@ -126,6 +139,8 @@ class RuntimeConfigStore:
             "concurrency": {
                 "local_inflight": cfg.local_inflight,
                 "cloud_inflight": cfg.cloud_inflight,
+                "auto_overflow_when_busy": cfg.auto_overflow_when_busy,
+                "auto_overflow_wait_seconds": cfg.auto_overflow_wait_seconds,
             },
             "audit": {
                 "log_prompts": cfg.audit_log_prompts,
@@ -167,7 +182,7 @@ class RuntimeConfigStore:
             )
             cfg = self._base
             if isinstance(host_doc, dict):
-                cfg = _apply_host(cfg, host_doc)
+                cfg = _apply_host(cfg, _clamp_overlay_inflight(host_doc))
                 self._host_source = "db"
             self._routing_source = "toml"
             self._swap(cfg)
@@ -233,10 +248,17 @@ def _routing_persist_payload(doc: dict[str, Any]) -> dict[str, Any]:
 def _host_persist_payload(doc: dict[str, Any]) -> dict[str, Any]:
     out = copy.deepcopy(doc)
     out.pop("source", None)
+    out.pop("live", None)
     if "audit" in out:
         out["audit"] = {"log_prompts": bool(out["audit"].get("log_prompts"))}
     if "auth" in out:
         out.pop("auth", None)  # auth.enabled stays TOML/env
+    if isinstance(out.get("concurrency"), dict):
+        out["concurrency"] = {
+            key: out["concurrency"][key]
+            for key in HOST_CONCURRENCY_KEYS
+            if key in out["concurrency"]
+        }
     return out
 
 
@@ -271,8 +293,31 @@ def _merge_host_patch(current: dict[str, Any], patch: dict[str, Any]) -> dict[st
     merged = copy.deepcopy(current)
     for key in ("rate_limit", "concurrency", "audit", "uploads"):
         if key in patch and isinstance(patch[key], dict):
-            merged[key] = {**(merged.get(key) or {}), **patch[key]}
+            incoming = patch[key]
+            if key == "concurrency":
+                incoming = {
+                    field: incoming[field]
+                    for field in HOST_CONCURRENCY_KEYS
+                    if field in incoming
+                }
+            merged[key] = {**(merged.get(key) or {}), **incoming}
     return merged
+
+
+def _clamp_overlay_inflight(host: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(host)
+    concurrency = dict(out.get("concurrency") or {})
+    for key in ("local_inflight", "cloud_inflight"):
+        if key not in concurrency:
+            continue
+        try:
+            number = int(concurrency[key])
+        except (TypeError, ValueError):
+            continue
+        concurrency[key] = min(MAX_INFLIGHT, max(1, number))
+    if concurrency:
+        out["concurrency"] = concurrency
+    return out
 
 
 def _apply_routing(base: SwitchboardConfig, doc: dict[str, Any]) -> SwitchboardConfig:
@@ -375,19 +420,31 @@ def _apply_host(base: SwitchboardConfig, doc: dict[str, Any]) -> SwitchboardConf
     concurrency = doc.get("concurrency") or {}
     audit = doc.get("audit") or {}
     uploads = doc.get("uploads") or {}
+    overflow_raw = concurrency.get(
+        "auto_overflow_when_busy", base.auto_overflow_when_busy
+    )
+    if not isinstance(overflow_raw, bool):
+        raise ValueError("concurrency.auto_overflow_when_busy must be a boolean")
     return replace(
         base,
         rate_limit_per_minute=_positive_int(
             rate.get("requests_per_minute", base.rate_limit_per_minute),
             name="rate_limit.requests_per_minute",
         ),
-        local_inflight=_positive_int(
+        local_inflight=_inflight_int(
             concurrency.get("local_inflight", base.local_inflight),
             name="concurrency.local_inflight",
         ),
-        cloud_inflight=_positive_int(
+        cloud_inflight=_inflight_int(
             concurrency.get("cloud_inflight", base.cloud_inflight),
             name="concurrency.cloud_inflight",
+        ),
+        auto_overflow_when_busy=overflow_raw,
+        auto_overflow_wait_seconds=_positive_int(
+            concurrency.get(
+                "auto_overflow_wait_seconds", base.auto_overflow_wait_seconds
+            ),
+            name="concurrency.auto_overflow_wait_seconds",
         ),
         audit_log_prompts=bool(audit.get("log_prompts", base.audit_log_prompts)),
         max_upload_bytes=validate_max_upload_bytes(

@@ -13,7 +13,7 @@ describe("formatRouteExplain", () => {
         threshold: 4,
         reasons: ["code_fence", "cues"],
       }),
-    ).toBe("Why: Cloud — code fence + cues (score 8 ≥ 4)");
+    ).toBe("Route: Cloud — code fence + cues (score 8 ≥ 4)");
     expect(
       formatRouteExplain({
         chosen: "ollama",
@@ -21,7 +21,7 @@ describe("formatRouteExplain", () => {
         threshold: 4,
         reasons: ["history"],
       }),
-    ).toBe("Why: Local · Ollama — history (score 1 < 4)");
+    ).toBe("Route: Local · Ollama — history (score 1 < 4)");
   });
 
   it("includes escalation skipped", () => {
@@ -70,6 +70,66 @@ describe("formatRouteExplain", () => {
   it("returns null when empty", () => {
     expect(formatRouteExplain(undefined)).toBeNull();
     expect(formatRouteExplain({})).toBeNull();
+  });
+
+  it("labels empty Auto reasons as no score signals", () => {
+    expect(
+      formatRouteExplain({
+        chosen: "ollama",
+        score: 0,
+        threshold: 4,
+        reasons: [],
+      }),
+    ).toBe("Route: Local · Ollama — no score signals (score 0 < 4)");
+  });
+
+  it("explains cloud fallback after a slow first token", () => {
+    expect(
+      formatRouteExplain({
+        chosen: "cloud",
+        score: 0,
+        threshold: 4,
+        reasons: [],
+        fallback: true,
+        fallback_reason: "ttft_timeout",
+        failed_side: "ollama",
+      }),
+    ).toBe(
+      "Route: Cloud — fell back from Local · Ollama · first token timeout",
+    );
+  });
+
+  it("explains cloud fallback after a restated local analysis", () => {
+    expect(
+      formatRouteExplain({
+        chosen: "cloud",
+        fallback: true,
+        fallback_reason: "analysis_restatement",
+        failed_side: "ollama",
+      }),
+    ).toContain("fell back from Local · Ollama · restated the file");
+  });
+
+  it("explains cloud fallback after a busy local slot", () => {
+    expect(
+      formatRouteExplain({
+        chosen: "cloud",
+        fallback: true,
+        fallback_reason: "local_busy",
+        failed_side: "ollama",
+      }),
+    ).toContain("fell back from Local · Ollama · local slots busy");
+  });
+
+  it("explains cloud fallback after a local error", () => {
+    expect(
+      formatRouteExplain({
+        chosen: "cloud",
+        fallback: true,
+        fallback_reason: "error",
+        failed_side: "ollama",
+      }),
+    ).toContain("fell back from Local · Ollama · local error");
   });
 });
 

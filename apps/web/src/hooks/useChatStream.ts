@@ -7,6 +7,8 @@ import type { RoutingSettings, RouteChoice } from "@/lib/api";
 import { getApiBase } from "@/lib/api";
 import { chatSamplingPayload } from "@/lib/sampling";
 import { normalizePhase } from "@/lib/phaseLabel";
+import { sanitizeDocumentReply } from "@/lib/documents";
+import { joinContinuation } from "@/lib/replyLength";
 import { estimateCompletionTokens } from "@/lib/routeExplain";
 import { readSse } from "@/lib/sse";
 
@@ -62,10 +64,26 @@ export function useChatStream({
       threadId: string,
       routeOverride?: RouteChoice,
       samplingOverride?: { max_completion_tokens: number },
+      prefix = "",
     ) => {
       const controller = new AbortController();
       abortRef.current = controller;
       setWaiting(true);
+      let continuation = "";
+      if (prefix) {
+        setMessages((prev) =>
+          prev.map((message) =>
+            message.id === assistantId
+              ? {
+                  ...message,
+                  content: prefix,
+                  streaming: true,
+                  error: undefined,
+                }
+              : message,
+          ),
+        );
+      }
       const route = routeOverride || routing.route;
       const sampling = samplingOverride
         ? {
@@ -108,6 +126,7 @@ export function useChatStream({
           },
           body: JSON.stringify({
             route,
+            force_cloud: routeOverride === "cloud",
             profile: routing.profile,
             ...sampling,
             thread_id: threadId,
@@ -193,7 +212,17 @@ export function useChatStream({
                         profile: event.profile || routing.profile,
                         fallback: event.fallback,
                         failed_side: event.failed_side,
-                        explain: event.explain || message.meta?.explain,
+                        explain: event.explain
+                          ? {
+                              ...event.explain,
+                              fallback: event.fallback ?? event.explain.fallback,
+                              fallback_reason:
+                                event.fallback_reason ??
+                                event.explain.fallback_reason,
+                              failed_side:
+                                event.failed_side ?? event.explain.failed_side,
+                            }
+                          : message.meta?.explain,
                       },
                     }
                   : message,
@@ -212,17 +241,20 @@ export function useChatStream({
               ),
             );
           } else if (event.type === "token") {
+            continuation = `${continuation}${event.text}`;
             setMessages((prev) =>
               prev.map((message) => {
                 if (message.id !== assistantId) return message;
-                const content = `${message.content}${event.text}`;
+                const content = prefix
+                  ? joinContinuation(prefix, continuation)
+                  : `${message.content}${event.text}`;
                 const serverCompletion =
                   typeof event.completion_tokens === "number"
                     ? event.completion_tokens
                     : undefined;
                 const estimated =
                   serverCompletion === undefined
-                    ? estimateCompletionTokens(content)
+                    ? estimateCompletionTokens(prefix ? continuation : content)
                     : serverCompletion;
                 return {
                   ...message,
@@ -247,7 +279,18 @@ export function useChatStream({
                 message.id === assistantId
                   ? {
                       ...message,
-                      content: event.response,
+                      content: (() => {
+                        const raw = prefix
+                          ? joinContinuation(prefix, event.response)
+                          : event.response;
+                        const grounded =
+                          Boolean(message.meta?.document) ||
+                          history.some(
+                            (item) => (item.meta?.attachments?.length || 0) > 0,
+                          ) ||
+                          (event.explain?.context?.docs_included || 0) > 0;
+                        return grounded ? sanitizeDocumentReply(raw) : raw;
+                      })(),
                       thinking:
                         event.thinking !== undefined
                           ? event.thinking
@@ -271,11 +314,18 @@ export function useChatStream({
                         explain: (() => {
                           const incoming = event.explain || message.meta?.explain;
                           if (!incoming) return message.meta?.explain;
+                          const merged = {
+                            ...incoming,
+                            fallback: event.fallback ?? incoming.fallback,
+                            fallback_reason:
+                              event.fallback_reason ?? incoming.fallback_reason,
+                            failed_side: event.failed_side ?? incoming.failed_side,
+                          };
                           const priorContext = message.meta?.explain?.context;
-                          if (priorContext && !incoming.context) {
-                            return { ...incoming, context: priorContext };
+                          if (priorContext && !merged.context) {
+                            return { ...merged, context: priorContext };
                           }
-                          return incoming;
+                          return merged;
                         })(),
                         tokens_estimated: false,
                         max_completion_tokens: maxCompletionTokens,
@@ -292,6 +342,9 @@ export function useChatStream({
                 message.id === assistantId
                   ? {
                       ...message,
+                      content: prefix
+                        ? joinContinuation(prefix, continuation)
+                        : message.content,
                       streaming: false,
                       phase: undefined,
                       waitMs: undefined,
@@ -308,7 +361,14 @@ export function useChatStream({
         setMessages((prev) =>
           prev.map((item) =>
             item.id === assistantId
-              ? { ...item, streaming: false, error: message }
+              ? {
+                  ...item,
+                  content: prefix
+                    ? joinContinuation(prefix, continuation)
+                    : item.content,
+                  streaming: false,
+                  error: message,
+                }
               : item,
           ),
         );

@@ -5,13 +5,13 @@ export type RoutingPresetId = "balanced" | "precise" | "creative";
 
 /** Profile-safe token caps aligned with config/switchboard.toml. */
 export const PROFILE_TOKEN_CAPS: Record<ProfileChoice, number> = {
-  chat: 128,
+  chat: 512,
   code: 256,
   concise: 64,
 };
 
 /** Absolute ceiling for the Advanced override slider (VRAM-safe host). */
-export const ADVANCED_MAX_TOKENS = 1024;
+export const ADVANCED_MAX_TOKENS = 2048;
 
 export const ROUTING_PRESETS: Record<
   RoutingPresetId,

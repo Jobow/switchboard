@@ -15,6 +15,7 @@ class RankedChunk:
     text: str
     token_estimate: int
     score: float
+    chunk_index: int = 0
 
 
 def cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
@@ -61,6 +62,7 @@ def rank_chunks(
             text=str(item.get("text") or ""),
             token_estimate=int(item.get("token_estimate") or 0),
             score=float(score),
+            chunk_index=int(item.get("chunk_index") or 0),
         )
         rescored.append((score, idx, row))
     rescored.sort(key=lambda t: (-t[0], t[1]))
@@ -108,4 +110,61 @@ def select_chunks(
         chosen_ids.add(row.chunk_id)
         if len(chosen) >= top_k:
             break
+    return chosen
+
+
+def select_chunks_for_rewrite(
+    query_embedding: Sequence[float],
+    chunks: Sequence[dict],
+    *,
+    top_k: int,
+) -> list[RankedChunk]:
+    """Cover each attachment, then walk the longest source in document order.
+
+    PDF/export follow-ups need the start of a CV, not only the chunks that
+    happen to match a thin query such as "generate a pdf for this".
+    """
+    ranked = rank_chunks(query_embedding, chunks, top_k=max(len(chunks), top_k, 1))
+    if top_k < 1 or not ranked:
+        return []
+
+    grouped: dict[str, list[RankedChunk]] = {}
+    for row in ranked:
+        key = row.attachment_id or row.filename
+        grouped.setdefault(key, []).append(row)
+    for key, rows in grouped.items():
+        grouped[key] = sorted(rows, key=lambda item: (item.chunk_index, item.chunk_id))
+
+    primary_id = max(
+        grouped,
+        key=lambda key: (
+            len(grouped[key]),
+            sum(len(row.text) for row in grouped[key]),
+            sum(row.score for row in grouped[key]),
+            key,
+        ),
+    )
+    ordered_ids = [primary_id] + [key for key in grouped if key != primary_id]
+
+    chosen: list[RankedChunk] = []
+    chosen_ids: set[str] = set()
+
+    def add(row: RankedChunk) -> None:
+        if row.chunk_id in chosen_ids or len(chosen) >= top_k:
+            return
+        chosen.append(row)
+        chosen_ids.add(row.chunk_id)
+
+    for key in ordered_ids:
+        rows = grouped[key]
+        if rows:
+            add(rows[0])
+            if len(rows) > 1:
+                # Closing sections usually sit in the last chunk of each file.
+                add(rows[-1])
+    for key in ordered_ids:
+        for row in grouped[key]:
+            add(row)
+    for row in ranked:
+        add(row)
     return chosen

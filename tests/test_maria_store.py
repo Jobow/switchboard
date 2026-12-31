@@ -117,6 +117,10 @@ def test_user_lifecycle_and_settings(directory: MariaDirectory, account) -> None
     assert saved.route == "unsloth"
     assert directory.settings_for(account.id).sampling_override is True
 
+    unchanged = directory.save_settings(account.id, saved)
+    assert unchanged.max_completion_tokens == 64
+    assert directory.settings_for(account.id).route == "unsloth"
+
     updated = directory.update_user(account.id, password="password2")
     assert updated.id == account.id
     directory.login(account.username, "password2")

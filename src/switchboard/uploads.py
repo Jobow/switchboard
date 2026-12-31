@@ -13,8 +13,6 @@ MIN_UPLOAD_BYTES = 32 * 1024
 MAX_UPLOAD_BYTES_CAP = 20 * 1024 * 1024
 # Multipart wrappers sit above the file bytes; keep a small ingest cushion.
 UPLOAD_BODY_OVERHEAD_BYTES = 256 * 1024
-# Back-compat alias used by older callers/tests.
-MAX_UPLOAD_BYTES = DEFAULT_MAX_UPLOAD_BYTES
 # UI preview length; full content is stored separately for retrieval.
 MAX_EXCERPT_CHARS = 4_000
 DEFAULT_PREVIEW_CHARS = 400
@@ -154,14 +152,3 @@ def extract_upload(
         sha256=hashlib.sha256(data).hexdigest(),
         byte_size=len(data),
     )
-
-
-def excerpt_from_upload(filename: str, data: bytes) -> str:
-    """Back-compat helper: return a preview/capped excerpt only."""
-    extracted = extract_upload(
-        filename,
-        data,
-        preview_chars=MAX_EXCERPT_CHARS,
-        max_content_chars=MAX_EXCERPT_CHARS,
-    )
-    return extracted.excerpt

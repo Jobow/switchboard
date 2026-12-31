@@ -20,7 +20,7 @@ async function mockAuthenticatedSession(
               route: "auto",
               profile: "chat",
               temperature: 0.4,
-              max_completion_tokens: 128,
+              max_completion_tokens: 512,
               sampling_override: false,
             },
           },
@@ -52,7 +52,7 @@ async function mockAuthenticatedSession(
               detail: "down",
             },
             profiles: {
-              chat: { temperature: 0.4, max_completion_tokens: 128 },
+              chat: { temperature: 0.4, max_completion_tokens: 512 },
               code: { temperature: 0.2, max_completion_tokens: 256 },
               concise: { temperature: 0.2, max_completion_tokens: 64 },
             },
@@ -247,7 +247,19 @@ async function mockAuthenticatedSession(
           data: {
             source: "toml",
             rate_limit: { requests_per_minute: 30 },
-            concurrency: { local_inflight: 1, cloud_inflight: 4 },
+            concurrency: {
+              local_inflight: 4,
+              cloud_inflight: 4,
+              auto_overflow_when_busy: true,
+            },
+            live: {
+              local_inflight: 4,
+              local_in_use: 0,
+              cloud_inflight: 4,
+              cloud_in_use: 0,
+              ollama_num_parallel: 4,
+              slots_match_ollama: true,
+            },
             audit: { log_prompts: false, dir: "data/audit" },
             auth: { enabled: true },
             uploads: { max_bytes: 524288 },
@@ -269,7 +281,7 @@ async function mockAuthenticatedSession(
             route: "auto",
             profile: "chat",
             temperature: 0.4,
-            max_completion_tokens: 128,
+            max_completion_tokens: 512,
             sampling_override: false,
             ...payload,
           },
@@ -301,7 +313,10 @@ test("chat stream and usage navigation smoke", async ({ page }) => {
   await expect(
     page.getByRole("listitem").filter({ hasText: "Stay local when the prompt is small." }),
   ).toBeVisible();
-  await expect(page.getByText("Why: Local · Ollama")).toBeVisible();
+  await expect(page.getByText("Route: Local · Ollama")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Route:/ })).toHaveCount(0);
+  await expect(page.locator("summary", { hasText: /^Route:/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Why:/ })).toHaveCount(0);
 
   const workspaceNav = page.getByRole("navigation", { name: "Workspace" });
   await workspaceNav.getByRole("link", { name: "Usage" }).click();
@@ -363,8 +378,8 @@ test("cut-short reply shows length recovery banner", async ({ page }) => {
         route: "ollama",
         model: "qwen2.5:1.5b-hybrid",
         prompt_tokens: 40,
-        completion_tokens: 128,
-        total_tokens: 168,
+        completion_tokens: 512,
+        total_tokens: 552,
         latency_ms: 900,
         explain: {
           chosen: "ollama",
@@ -396,6 +411,145 @@ test("cut-short reply shows length recovery banner", async ({ page }) => {
   await expect(
     page.getByRole("button", { name: "Try longer reply" }),
   ).toBeVisible();
+});
+
+test("try longer reply raises the cap and regenerates", async ({ page }) => {
+  const bodies: Record<string, unknown>[] = [];
+  await mockAuthenticatedSession(page);
+  await page.route("**/api/switchboard/route/stream", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    bodies.push(body);
+    const cap = Number(body.max_completion_tokens || 512);
+    body.max_completion_tokens = cap;
+    const chunks = [
+      `data: ${JSON.stringify({
+        type: "done",
+        response:
+          cap >= 2048
+            ? "Finished the longer rewrite."
+            : "Cut short mid-sentence because",
+        route: "ollama",
+        model: "qwen2.5:1.5b-hybrid",
+        prompt_tokens: 40,
+        completion_tokens: cap >= 2048 ? 24 : cap,
+        total_tokens: 64,
+        latency_ms: 900,
+        explain: {
+          chosen: "ollama",
+          score: 0,
+          threshold: 4,
+          reasons: [],
+        },
+      })}\n\n`,
+    ];
+    await route.fulfill({
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+      },
+      body: chunks.join(""),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByRole("textbox", { name: "Message" }).fill("Rewrite a long CV");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(
+    page.getByText("Reply stopped early — length limit reached."),
+  ).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Try longer reply" }).click();
+  await expect(page.getByText("Finished the longer rewrite.")).toBeVisible({
+    timeout: 15_000,
+  });
+  expect(bodies.length).toBeGreaterThanOrEqual(2);
+  expect(Number(bodies[1]?.max_completion_tokens)).toBeGreaterThan(
+    Number(bodies[0]?.max_completion_tokens || 512),
+  );
+});
+
+test("try longer reply continues a max-length draft", async ({ page }) => {
+  const bodies: Record<string, unknown>[] = [];
+  await mockAuthenticatedSession(page);
+  await page.route("**/api/switchboard/auth/me", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        success: true,
+        data: {
+          user: { id: "u1", username: "demo", role: "user" },
+          settings: {
+            route: "auto",
+            profile: "chat",
+            temperature: 0.4,
+            max_completion_tokens: 2048,
+            sampling_override: true,
+          },
+        },
+        error: null,
+      }),
+    });
+  });
+  await page.route("**/api/switchboard/route/stream", async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    bodies.push(body);
+    const continued = bodies.length > 1;
+    await route.fulfill({
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+      },
+      body: `data: ${JSON.stringify({
+        type: "done",
+        response: continued
+          ? "References\n- Completed the draft."
+          : "Cut short mid-sentence because",
+        route: continued ? "cloud" : "ollama",
+        model: continued ? "gemini" : "qwen2.5:1.5b-hybrid",
+        prompt_tokens: 40,
+        completion_tokens: continued ? 18 : 2048,
+        total_tokens: continued ? 58 : 2088,
+        latency_ms: 900,
+        explain: {
+          chosen: continued ? "cloud" : "ollama",
+          score: 0,
+          threshold: 4,
+          reasons: [],
+        },
+      })}\n\n`,
+    });
+  });
+
+  await page.goto("/");
+  await page.getByRole("textbox", { name: "Message" }).fill("Rewrite a long CV");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(
+    page.getByText("Reply stopped early — length limit reached."),
+  ).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Try longer reply" }).click();
+  await expect(page.getByText("Completed the draft.")).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(page.getByText("Cut short mid-sentence because")).toBeVisible();
+  expect(bodies.length).toBeGreaterThanOrEqual(2);
+  const continuedMessages = bodies[1]?.messages as
+    | Array<{ role: string; content: string }>
+    | undefined;
+  expect(
+    continuedMessages?.some((item) =>
+      item.content.toLowerCase().includes("continuation"),
+    ),
+  ).toBe(true);
 });
 
 test("document mode drafts a downloadable markdown file", async ({ page }) => {
@@ -465,7 +619,7 @@ test("document mode drafts a downloadable markdown file", async ({ page }) => {
   const lastUser = [...messages].reverse().find((item) => item.role === "user");
   expect(lastUser?.content).toContain("Draft a one-page leave policy");
   expect(lastUser?.content).toContain("standalone Markdown document");
-  expect(body.max_completion_tokens).toBe(1024);
+  expect(body.max_completion_tokens).toBe(2048);
 
   const downloadPromise = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download PDF" }).click();
@@ -498,7 +652,19 @@ test("operator can view admin users without mutate controls", async ({ page }) =
 test("admin overview is reachable", async ({ page }) => {
   await mockAuthenticatedSession(page, "admin");
   await page.goto("/admin");
-  await expect(page.getByRole("heading", { name: "Host control plane" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+  await expect(page.getByText("Local slots").first()).toBeVisible();
+  await expect(page.getByText("0 of 4 in use").first()).toBeVisible();
+  await expect(page.getByText("Ollama parallel").first()).toBeVisible();
+});
+
+test("admin host shows local slots and Ollama parallel", async ({ page }) => {
+  await mockAuthenticatedSession(page, "admin");
+  await page.goto("/admin/host");
+  await expect(page.getByRole("heading", { name: "Host" })).toBeVisible();
+  await expect(page.getByLabel("Local slots")).toHaveValue("4");
+  await expect(page.getByTestId("local-occupancy")).toHaveText("0 of 4 in use");
+  await expect(page.getByTestId("ollama-parallel")).toHaveText("4");
 });
 
 

@@ -1,105 +1,57 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Icon } from "@iconify/react";
-import BreadcrumbComp from "@/app/(dashboard)/layout/shared/breadcrumb/BreadcrumbComp";
+import AdminPageHeader from "./layout/AdminPageHeader";
 import CardBox from "@/components/shared/CardBox";
 import { Badge } from "@/components/ui/badge";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { apiFetch, isAdminRole, type AccountUser } from "@/lib/api";
 import { localRuntimeUp } from "@/lib/routeChoice";
 import { formatLatency } from "@/lib/formatStats";
+import {
+  ollamaParallelLabel,
+  slotCountLabel,
+  slotMismatchMessage,
+} from "@/lib/hostConcurrency";
+import { usageView } from "@/lib/usageView";
 import { useApp } from "@/context/AppContext";
 
-const BCrumb = [{ title: "Admin" }, { title: "Overview" }];
-
-type QuickLink = {
-  title: string;
-  description: string;
-  href: string;
-  icon: string;
-  adminOnly?: boolean;
-};
-
-const QUICK_LINKS: QuickLink[] = [
-  {
-    title: "Users",
-    description: "Create accounts and assign admin / operator / user roles.",
-    href: "/admin/users",
-    icon: "solar:users-group-rounded-linear",
-  },
-  {
-    title: "Routing",
-    description: "Auto-route policy, models, profiles, and timeouts.",
-    href: "/admin/routing",
-    icon: "solar:map-arrow-right-linear",
-  },
-  {
-    title: "Host",
-    description: "Rate limits, upload size, concurrency, and audit flags for this host.",
-    href: "/admin/host",
-    icon: "solar:server-linear",
-    adminOnly: false,
-  },
-  {
-    title: "Usage",
-    description: "Host totals and per-account request breakdown.",
-    href: "/admin/usage",
-    icon: "solar:chart-2-linear",
-  },
-  {
-    title: "Audit",
-    description: "Recent route and admin events with usernames.",
-    href: "/admin/audit",
-    icon: "solar:clipboard-list-linear",
-  },
-];
-
-function StatCard({
+function StripMetric({
   label,
   value,
   hint,
-  icon,
-  tone = "primary",
 }: {
   label: string;
   value: string;
   hint?: string;
-  icon: string;
-  tone?: "primary" | "success" | "warning" | "error" | "info";
 }) {
-  const toneClass = {
-    primary: "bg-lightprimary text-primary",
-    success: "bg-lightsuccess text-success",
-    warning: "bg-lightwarning text-warning",
-    error: "bg-lighterror text-error",
-    info: "bg-lightinfo text-info",
-  }[tone];
-
   return (
-    <CardBox className="!p-5 border border-border/60">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-xs font-medium uppercase tracking-wide text-darklink">
-            {label}
-          </p>
-          <p className="mt-2 text-2xl font-semibold tabular-nums text-dark dark:text-white truncate">
-            {value}
-          </p>
-          {hint ? (
-            <p className="mt-1.5 text-xs text-darklink truncate" title={hint}>
+    <div className="min-w-0 rounded-2xl border border-light-outline-variant/60 dark:border-dark-outline-variant/60 bg-light-surface/90 dark:bg-dark-surface/70 px-3.5 py-3">
+      <p className="font-label text-label-sm uppercase tracking-wide text-light-on-surface-variant dark:text-dark-on-surface-variant">
+        {label}
+      </p>
+      <p className="mt-1 font-headline text-headline-md tabular-nums text-light-on-surface dark:text-dark-on-surface truncate">
+        {value}
+      </p>
+      {hint ? (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <p className="mt-0.5 font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
               {hint}
             </p>
-          ) : null}
-        </div>
-        <span
-          className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${toneClass}`}
-        >
-          <Icon icon={icon} height={22} width={22} />
-        </span>
-      </div>
-    </CardBox>
+          </TooltipTrigger>
+          <TooltipContent>{hint}</TooltipContent>
+        </Tooltip>
+      ) : null}
+    </div>
   );
 }
 
@@ -108,26 +60,78 @@ export default function AdminOverviewPage() {
   const [users, setUsers] = useState<AccountUser[]>([]);
   const [routingSource, setRoutingSource] = useState<string>("—");
   const [hostSource, setHostSource] = useState<string>("—");
+  const [localSlots, setLocalSlots] = useState<number | undefined>(undefined);
+  const [localInUse, setLocalInUse] = useState<number | undefined>(undefined);
+  const [cloudSlots, setCloudSlots] = useState<number | undefined>(undefined);
+  const [cloudInUse, setCloudInUse] = useState<number | undefined>(undefined);
+  const [ollamaParallel, setOllamaParallel] = useState<number | null>(null);
+  const [overflowOn, setOverflowOn] = useState<boolean | null>(null);
+  const [hostReady, setHostReady] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [ready, setReady] = useState(false);
+  const loadSeq = useRef(0);
   const canAdmin = isAdminRole(user?.role);
 
   const load = useCallback(async () => {
-    const [usersRes, routingRes, hostRes] = await Promise.all([
-      apiFetch("/admin/users", token),
-      apiFetch("/admin/routing", token),
-      apiFetch("/admin/host", token),
-    ]);
-    if (usersRes.ok) {
-      const body = await usersRes.json();
-      setUsers((body.data || []) as AccountUser[]);
-    }
-    if (routingRes.ok) {
-      const body = await routingRes.json();
-      setRoutingSource(String(body.data?.source || "toml"));
-    }
-    if (hostRes.ok) {
-      const body = await hostRes.json();
-      setHostSource(String(body.data?.source || "toml"));
+    const seq = loadSeq.current + 1;
+    loadSeq.current = seq;
+    try {
+      const [usersRes, routingRes, hostRes] = await Promise.all([
+        apiFetch("/admin/users", token),
+        apiFetch("/admin/routing", token),
+        apiFetch("/admin/host", token),
+      ]);
+      if (seq !== loadSeq.current) return;
+      if (usersRes.ok) {
+        const body = await usersRes.json();
+        if (seq !== loadSeq.current) return;
+        setUsers((body.data || []) as AccountUser[]);
+      }
+      if (routingRes.ok) {
+        const body = await routingRes.json();
+        if (seq !== loadSeq.current) return;
+        setRoutingSource(String(body.data?.source || "toml"));
+      }
+      if (hostRes.ok) {
+        const body = await hostRes.json();
+        if (seq !== loadSeq.current) return;
+        setHostSource(String(body.data?.source || "toml"));
+        const live = body.data?.live || {};
+        const concurrency = body.data?.concurrency || {};
+        const liveLocal = Number(live.local_inflight);
+        const liveCloud = Number(live.cloud_inflight);
+        setLocalSlots(Number.isFinite(liveLocal) ? liveLocal : undefined);
+        setLocalInUse(
+          Number.isFinite(Number(live.local_in_use))
+            ? Number(live.local_in_use)
+            : undefined,
+        );
+        setCloudSlots(Number.isFinite(liveCloud) ? liveCloud : undefined);
+        setCloudInUse(
+          Number.isFinite(Number(live.cloud_in_use))
+            ? Number(live.cloud_in_use)
+            : undefined,
+        );
+        const parallel = live.ollama_num_parallel;
+        setOllamaParallel(
+          parallel == null || !Number.isFinite(Number(parallel))
+            ? null
+            : Number(parallel),
+        );
+        setOverflowOn(
+          typeof concurrency.auto_overflow_when_busy === "boolean"
+            ? concurrency.auto_overflow_when_busy
+            : null,
+        );
+        setHostReady(true);
+      } else {
+        setHostReady(false);
+      }
+      setReady(true);
+    } catch {
+      if (seq !== loadSeq.current) return;
+      setReady(true);
+      setHostReady(false);
     }
   }, [token]);
 
@@ -136,7 +140,7 @@ export default function AdminOverviewPage() {
     const timer = window.setInterval(() => {
       void load();
       void refreshMeta();
-    }, 15000);
+    }, 5000);
     return () => window.clearInterval(timer);
   }, [load, refreshMeta]);
 
@@ -155,6 +159,7 @@ export default function AdminOverviewPage() {
   const unslothUp = Boolean(status?.unsloth?.up);
   const cloudUp = Boolean(status?.cloud.up);
   const p50 = formatLatency(metrics?.latency_p50_ms ?? undefined);
+  const mix = usageView(metrics);
   const healthyApi =
     statusLabel === "ok" ||
     statusLabel === "ready" ||
@@ -162,11 +167,10 @@ export default function AdminOverviewPage() {
     statusLabel.includes("cloud");
 
   return (
-    <>
-      <BreadcrumbComp
-        title="Host control plane"
-        subtitle={`Manage accounts, routing policy, and host limits for this Switchboard instance. Signed in as ${user?.username ?? "—"}.`}
-        items={BCrumb}
+    <div className="flex flex-col gap-4">
+      <AdminPageHeader
+        title="Overview"
+        subtitle={`Accounts, routing, and host limits. Signed in as ${user?.username ?? "—"}.`}
         actions={
           <>
             <Badge variant={healthyApi ? "lightSuccess" : "lightWarning"}>
@@ -191,189 +195,229 @@ export default function AdminOverviewPage() {
         }
       />
 
-      <div className="grid gap-5 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 mb-6">
-        <StatCard
-          label="Users"
-          value={users.length.toLocaleString()}
-          hint={`${activeUsers} active · ${adminCount} admin`}
-          icon="solar:users-group-rounded-linear"
-          tone="primary"
-        />
-        <StatCard
-          label="Local"
-          value={localUp ? "Up" : "Down"}
-          hint={`Ollama ${status?.ollama.up ? "up" : "down"} · Unsloth ${
-            unslothUp ? "up" : "down"
-          }`}
-          icon="solar:cpu-bolt-linear"
-          tone={localUp ? "success" : "error"}
-        />
-        <StatCard
-          label="Cloud"
-          value={
-            !status?.cloud.configured ? "Not set" : cloudUp ? "Up" : "Down"
-          }
-          hint={status?.cloud.model || "—"}
-          icon="solar:cloud-linear"
-          tone={
-            !status?.cloud.configured ? "warning" : cloudUp ? "success" : "error"
-          }
-        />
-        <StatCard
-          label="Requests"
-          value={(metrics?.requests ?? 0).toLocaleString()}
-          hint={
-            metrics
-              ? `${Math.round((metrics.error_rate || 0) * 100)}% errors · p50 ${p50 ?? "—"}`
-              : "No metrics yet"
-          }
-          icon="solar:chart-2-linear"
-          tone="info"
-        />
-      </div>
-
-      <div className="grid gap-6 grid-cols-1 xl:grid-cols-3 mb-6">
-        <CardBox className="xl:col-span-2 border border-border/60">
-          <h5 className="card-title">Modules</h5>
-          <p className="text-sm text-darklink mt-1 mb-5">
-            Jump into a configuration area. Operators can view; admins can mutate.
-          </p>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            {QUICK_LINKS.map((link) => {
-              const description =
-                link.href === "/admin/users" && !canAdmin
-                  ? "View accounts, roles, and sessions. Only admins can mutate."
-                  : link.description;
-              return (
-              <Link
-                key={link.href}
-                href={link.href}
-                className="group rounded-2xl border border-border/80 bg-background/60 p-4 hover:border-primary/60 hover:bg-lightprimary/30 hover:shadow-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-lightprimary text-primary">
-                    <Icon icon={link.icon} height={20} width={20} />
-                  </span>
-                  <Icon
-                    icon="solar:arrow-right-linear"
-                    height={16}
-                    className="text-darklink opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 group-hover:text-primary transition-all"
-                  />
-                </div>
-                <h6 className="mt-3 font-semibold text-dark dark:text-white group-hover:text-primary transition-colors">
-                  {link.title}
-                </h6>
-                <p className="mt-1 text-xs text-darklink leading-relaxed">
-                  {description}
-                </p>
-              </Link>
-              );
-            })}
+      <section aria-labelledby="admin-status-heading" className="flex flex-col gap-2">
+        <h2 id="admin-status-heading" className="font-label text-label-sm uppercase tracking-wide text-light-on-surface-variant">
+          Host status
+        </h2>
+        {!ready ? (
+          <div className="grid gap-3 grid-cols-2 xl:grid-cols-4">
+            <Skeleton className="h-24" />
+            <Skeleton className="h-24" />
+            <Skeleton className="h-24" />
+            <Skeleton className="h-24" />
           </div>
+        ) : (
+        <div className="grid gap-3 grid-cols-2 xl:grid-cols-4">
+          <StripMetric
+            label="Users"
+            value={users.length.toLocaleString()}
+            hint={`${activeUsers} active · ${adminCount} admin`}
+          />
+          <StripMetric
+            label="Local"
+            value={localUp ? "Up" : "Down"}
+            hint={`Ollama ${status?.ollama.up ? "up" : "down"} · Unsloth ${
+              unslothUp ? "up" : "down"
+            }`}
+          />
+          <StripMetric
+            label="Cloud"
+            value={
+              !status?.cloud.configured ? "Not set" : cloudUp ? "Up" : "Down"
+            }
+            hint={status?.cloud.model || "—"}
+          />
+          <StripMetric
+            label="Requests"
+            value={(metrics?.requests ?? 0).toLocaleString()}
+            hint={
+              metrics
+                ? `${Math.round((metrics.error_rate || 0) * 100)}% errors · p50 ${p50 ?? "—"}`
+                : "No metrics yet"
+            }
+          />
+        </div>
+        )}
+        {!ready || !hostReady ? (
+          <div className="grid gap-3 grid-cols-2 xl:grid-cols-4">
+            <Skeleton className="h-24" />
+            <Skeleton className="h-24" />
+            <Skeleton className="h-24" />
+            <Skeleton className="h-24" />
+          </div>
+        ) : (
+        <div className="grid gap-3 grid-cols-2 xl:grid-cols-4" aria-live="polite">
+          <StripMetric
+            label="Local slots"
+            value={slotCountLabel(localInUse, localSlots)}
+            hint="Chats using the local GPU right now"
+          />
+          <StripMetric
+            label="Cloud slots"
+            value={slotCountLabel(cloudInUse, cloudSlots)}
+            hint="Cloud requests in flight right now"
+          />
+          <StripMetric
+            label="Ollama parallel"
+            value={ollamaParallelLabel(ollamaParallel)}
+            hint="Host OLLAMA_NUM_PARALLEL reported to the API"
+          />
+          <StripMetric
+            label="Overflow"
+            value={overflowOn == null ? "Unknown" : overflowOn ? "On" : "Off"}
+            hint={
+              overflowOn == null
+                ? "Host overflow setting is not loaded"
+                : overflowOn
+                  ? "Full local pool sends the next turn to cloud"
+                  : "Extra local turns wait for a free slot"
+            }
+          />
+        </div>
+        )}
+        {hostReady && slotMismatchMessage(localSlots, ollamaParallel) ? (
+          <p className="text-xs text-warning">
+            {slotMismatchMessage(localSlots, ollamaParallel)}
+          </p>
+        ) : null}
+      </section>
+
+      {!ready ? (
+        <div className="grid gap-3 grid-cols-1 xl:grid-cols-3">
+          <Skeleton className="h-56 xl:col-span-2" />
+          <Skeleton className="h-56" />
+        </div>
+      ) : (
+      <div className="grid gap-3 grid-cols-1 xl:grid-cols-3">
+        <CardBox className="xl:col-span-2">
+          <h2 className="font-title text-title-md">Activity</h2>
+          <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5 mb-3 tabular-nums">
+            Local {mix.localPct}% · Cloud {mix.cloudPct}%
+            {mix.otherCount > 0 ? ` · Other ${mix.otherPct}%` : ""}
+          </p>
+          {mix.requests > 0 ? (
+            <div
+              className="h-3 w-full rounded-full overflow-hidden flex bg-light-surface-container dark:bg-dark-surface-container"
+              role="img"
+              aria-label={`Local ${mix.localPct} percent, cloud ${mix.cloudPct} percent`}
+            >
+              <span
+                className="h-full bg-success"
+                style={{ width: `${(mix.localCount / mix.requests) * 100}%` }}
+              />
+              <span
+                className="h-full bg-brand-navy"
+                style={{ width: `${(mix.cloudCount / mix.requests) * 100}%` }}
+              />
+              {mix.otherCount > 0 ? (
+                <span
+                  className="h-full bg-light-outline dark:bg-dark-outline"
+                  style={{ width: `${(mix.otherCount / mix.requests) * 100}%` }}
+                />
+              ) : null}
+            </div>
+          ) : (
+            <p className="font-body text-body-sm text-light-on-surface-variant">
+              No route samples yet.
+            </p>
+          )}
+          {(metrics?.by_user || []).length > 0 ? (
+            <div className="mt-4 pt-3 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+              <p className="font-label text-label-sm uppercase tracking-wide text-light-on-surface-variant mb-2">
+                Top accounts
+              </p>
+              <ul className="divide-y divide-light-outline-variant/50 dark:divide-dark-outline-variant/50">
+                {(metrics?.by_user || []).slice(0, 5).map((row) => (
+                  <li
+                    key={row.user_id}
+                    className="flex items-center justify-between py-2 text-sm"
+                  >
+                    <Link
+                      href={`/admin/usage?user=${encodeURIComponent(row.user_id)}`}
+                      className="font-medium text-light-primary dark:text-dark-primary hover:underline"
+                    >
+                      {row.username}
+                    </Link>
+                    <span className="text-light-on-surface-variant tabular-nums">
+                      {row.requests.toLocaleString()} requests · {row.errors.toLocaleString()} errors
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </CardBox>
 
-        <CardBox className="border border-border/60">
-          <h5 className="card-title">Config sources</h5>
-          <div className="mt-5 flex flex-col gap-3.5">
+        <CardBox>
+          <h2 className="font-title text-title-md">Configuration</h2>
+          <div className="mt-3 flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-3">
-              <span className="text-sm text-darklink">Routing</span>
+              <span className="font-body text-body-sm text-light-on-surface-variant">Routing</span>
               <Badge variant="lightInfo">{routingSource}</Badge>
             </div>
             <div className="flex items-center justify-between gap-3">
-              <span className="text-sm text-darklink">Host</span>
+              <span className="font-body text-body-sm text-light-on-surface-variant">Host</span>
               <Badge variant="lightInfo">{hostSource}</Badge>
             </div>
             <div className="flex items-center justify-between gap-3">
-              <span className="text-sm text-darklink">Local first</span>
+              <span className="font-body text-body-sm text-light-on-surface-variant">Local slots</span>
+              <span className="font-code text-code-sm">{localSlots ?? "—"}</span>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-body text-body-sm text-light-on-surface-variant">Ollama parallel</span>
+              <span className="font-code text-code-sm">{ollamaParallelLabel(ollamaParallel)}</span>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-body text-body-sm text-light-on-surface-variant">Local first</span>
               <Badge variant={status?.local_first ? "lightSuccess" : "lightSecondary"}>
                 {status?.local_first ? "on" : "off"}
               </Badge>
             </div>
             <div className="flex items-center justify-between gap-3">
-              <span className="text-sm text-darklink">Ollama</span>
-              <span className="text-xs font-medium text-dark dark:text-white truncate max-w-[150px]">
+              <span className="font-body text-body-sm text-light-on-surface-variant">Ollama</span>
+              <span className="font-code text-code-sm truncate max-w-[150px]">
                 {status?.ollama.detail || (status?.ollama.up ? "ok" : "down")}
               </span>
             </div>
             <div className="flex items-center justify-between gap-3">
-              <span className="text-sm text-darklink">Unsloth</span>
-              <span className="text-xs font-medium text-dark dark:text-white truncate max-w-[150px]">
+              <span className="font-body text-body-sm text-light-on-surface-variant">Unsloth</span>
+              <span className="font-code text-code-sm truncate max-w-[150px]">
                 {status?.unsloth?.detail || (unslothUp ? "ok" : "down")}
               </span>
             </div>
             <div className="flex items-center justify-between gap-3">
-              <span className="text-sm text-darklink">Cloud detail</span>
-              <span className="text-xs font-medium text-dark dark:text-white truncate max-w-[150px]">
+              <span className="font-body text-body-sm text-light-on-surface-variant">Cloud</span>
+              <span className="font-code text-code-sm truncate max-w-[150px]">
                 {status?.cloud.detail ||
                   (!status?.cloud.configured ? "not set" : cloudUp ? "ok" : "down")}
               </span>
             </div>
-            <div className="flex items-center justify-between gap-3 pt-2 border-t border-border/70">
-              <span className="text-sm text-darklink">Your role</span>
+            <div className="flex items-center justify-between gap-3 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+              <span className="font-body text-body-sm text-light-on-surface-variant">Your role</span>
               <Badge variant="lightPrimary" className="capitalize">
                 {user?.role || "user"}
               </Badge>
             </div>
             {!canAdmin ? (
-              <p className="text-xs text-darklink">
-                You have operator access: view settings, but only admins can create
-                users or change host/routing.
+              <p className="font-body text-body-sm text-light-on-surface-variant">
+                Operator access: view settings. Admins create users and change host/routing.
               </p>
             ) : null}
-            <Button asChild className="mt-2 w-full rounded-xl">
-              <Link href="/admin/users">
-                <Icon icon="solar:user-plus-outline" height={18} />
-                Manage users
-              </Link>
-            </Button>
+            <div className="mt-1 grid grid-cols-2 gap-2">
+              <Button asChild variant="outline" className="rounded-xl">
+                <Link href="/admin/routing">Routing</Link>
+              </Button>
+              <Button asChild variant="outline" className="rounded-xl">
+                <Link href="/admin/host">Host slots</Link>
+              </Button>
+              <Button asChild className="rounded-xl xl:col-span-2">
+                <Link href="/admin/users">Users</Link>
+              </Button>
+            </div>
           </div>
         </CardBox>
       </div>
-
-      <CardBox className="border border-border/60">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h5 className="card-title">Route mix</h5>
-            <p className="text-sm text-darklink mt-1 tabular-nums">
-              Local {Math.round(metrics?.local_pct ?? 0)}% · Cloud{" "}
-              {Math.round(metrics?.cloud_pct ?? 0)}%
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" className="rounded-xl" asChild>
-              <Link href="/admin/audit">Open audit</Link>
-            </Button>
-            <Button variant="outline" size="sm" className="rounded-xl" asChild>
-              <Link href="/admin/usage">Open usage</Link>
-            </Button>
-          </div>
-        </div>
-        {(metrics?.by_user || []).length > 0 ? (
-          <div className="mt-5 pt-4 border-t border-border/70">
-            <p className="text-xs font-semibold uppercase tracking-wider text-darklink mb-3">
-              Top accounts
-            </p>
-            <ul className="divide-y divide-border/60">
-              {(metrics?.by_user || []).slice(0, 5).map((row) => (
-                <li
-                  key={row.user_id}
-                  className="flex items-center justify-between py-2.5 text-sm"
-                >
-                  <Link
-                    href={`/admin/usage?user=${encodeURIComponent(row.user_id)}`}
-                    className="font-medium text-primary hover:underline"
-                  >
-                    {row.username}
-                  </Link>
-                  <span className="text-darklink tabular-nums">
-                    {row.requests.toLocaleString()} requests · {row.errors.toLocaleString()} errors
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-      </CardBox>
-    </>
+      )}
+    </div>
   );
 }

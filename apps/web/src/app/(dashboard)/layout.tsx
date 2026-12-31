@@ -4,15 +4,15 @@ import { usePathname } from "next/navigation";
 import { AppProvider, useApp } from "@/context/AppContext";
 import AuthScreen from "@/components/apps/chat/AuthScreen";
 import RoutingDialog from "@/components/apps/chat/RoutingDialog";
-import SettingsDialog from "@/components/apps/chat/SettingsDialog";
 import Toast from "@/components/shared/Toast";
 import BrandMark from "@/components/shared/BrandMark";
 import AppRail from "./layout/AppRail";
+import { usesWorkspaceShell } from "@/lib/workspaceShell";
 
 function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { user, authReady } = useApp();
-  const inAdmin = pathname.startsWith("/admin");
+  const inWorkspace = usesWorkspaceShell(pathname);
 
   if (!authReady) {
     return (
@@ -45,11 +45,10 @@ function Shell({ children }: { children: React.ReactNode }) {
       </>
     );
   }
-  if (inAdmin) {
+  if (!inWorkspace) {
     return (
       <>
         {children}
-        <SettingsDialog />
         <RoutingDialog />
         <Toast />
       </>
@@ -64,7 +63,6 @@ function Shell({ children }: { children: React.ReactNode }) {
           {children}
         </main>
       </div>
-      <SettingsDialog />
       <RoutingDialog />
       <Toast />
     </>

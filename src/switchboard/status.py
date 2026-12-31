@@ -40,30 +40,6 @@ def _cloud_reachable(
     return True, config.cloud_model
 
 
-def router_status(
-    config: SwitchboardConfig,
-    http_client: httpx.Client,
-) -> str:
-    payload = status_payload(config, http_client)
-    ollama_line = (
-        f"ollama: up ({payload['ollama']['model']}; "
-        f"{', '.join(payload['ollama']['models']) or 'no models'})"
-        if payload["ollama"]["up"]
-        else f"ollama: down ({payload['ollama']['detail']})"
-    )
-    unsloth_line = (
-        f"unsloth: up ({payload['unsloth']['model']})"
-        if payload["unsloth"]["up"]
-        else f"unsloth: down ({payload['unsloth']['detail']})"
-    )
-    cloud_line = (
-        f"cloud: up ({payload['cloud']['model']})"
-        if payload["cloud"]["up"]
-        else f"cloud: down ({payload['cloud']['detail']})"
-    )
-    return f"{ollama_line}\n{unsloth_line}\n{cloud_line}"
-
-
 def status_payload(
     config: SwitchboardConfig,
     http_client: httpx.Client,

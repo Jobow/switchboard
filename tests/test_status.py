@@ -3,7 +3,7 @@ from pathlib import Path
 import httpx
 
 from switchboard.config import load_config
-from switchboard.status import probe_unsloth, router_status, status_payload
+from switchboard.status import probe_unsloth, status_payload
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SWITCHBOARD_TOML = REPO_ROOT / "config" / "switchboard.toml"
@@ -22,13 +22,13 @@ def _client(*, unsloth: bool) -> httpx.Client:
     return httpx.Client(transport=httpx.MockTransport(handler))
 
 
-def test_router_status_includes_unsloth() -> None:
+def test_status_payload_includes_unsloth() -> None:
     config = load_config(SWITCHBOARD_TOML)
-    text = router_status(config, _client(unsloth=True))
-    assert "ollama: up" in text
-    assert "unsloth: up" in text
-    down = router_status(config, _client(unsloth=False))
-    assert "unsloth: down" in down
+    up = status_payload(config, _client(unsloth=True))
+    assert up["ollama"]["up"] is True
+    assert up["unsloth"]["up"] is True
+    down = status_payload(config, _client(unsloth=False))
+    assert down["unsloth"]["up"] is False
 
 
 def test_probe_unsloth_reports_down() -> None:

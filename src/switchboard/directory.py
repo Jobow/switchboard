@@ -59,7 +59,7 @@ class UserSettings:
     route: str = "auto"
     profile: str = "chat"
     temperature: float = 0.4
-    max_completion_tokens: int = 128
+    max_completion_tokens: int = 512
     sampling_override: bool = False
 
     def as_dict(self) -> dict[str, Any]:

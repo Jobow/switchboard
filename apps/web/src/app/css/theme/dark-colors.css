@@ -1,10 +1,10 @@
 /*---break---*/
 .dark {
-  --background: var(--color-darkgray);
+  --background: #16110d;
   --foreground: var(--color-white);
-  --card: var(--color-dark);
+  --card: #1c1611;
   --card-foreground: var(--color-white);
-  --popover: var(--color-darkgray);
+  --popover: #1c1611;
   --popover-foreground: var(--color-white);
   --primary: var(--color-primary);
   --primary-foreground: var(--color-white);
@@ -34,12 +34,13 @@
 
   --color-lightprimary: color-mix(in oklab, var(--color-primary) 18%, transparent);
   --color-muted: var(--color-darkmuted);
+  --color-info: var(--color-dark-primary);
 
   /* common var for dark&light */
-  --color-charcoal: #7b8893;
+  --color-charcoal: #cbb8a6;
   --color-customdark: #ffff;
-  --color-defaultBorder: #333f55;
-  --color-slateGray: #7b8893;
-  --color-breadcrumbColor: #223662;
+  --color-defaultBorder: #4a3b30;
+  --color-slateGray: #cbb8a6;
+  --color-breadcrumbColor: #3a2a1c;
   --color-ld: var(--color-darklink);
 }

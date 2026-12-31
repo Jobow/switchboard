@@ -29,10 +29,8 @@ type AppContextValue = {
   status: StatusPayload | null;
   metrics: MetricsPayload | null;
   statusLabel: string;
-  settingsOpen: boolean;
   routingOpen: boolean;
   paramsPanelOpen: boolean;
-  setSettingsOpen: (open: boolean) => void;
   setRoutingOpen: (open: boolean) => void;
   setParamsPanelOpen: (open: boolean) => void;
   refreshMeta: () => Promise<void>;
@@ -50,7 +48,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<StatusPayload | null>(null);
   const [metrics, setMetrics] = useState<MetricsPayload | null>(null);
   const [statusLabel, setStatusLabel] = useState("offline");
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [routingOpen, setRoutingOpen] = useState(false);
   const [paramsPanelOpen, setParamsPanelOpen] = useState(false);
 
@@ -201,10 +198,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       status,
       metrics,
       statusLabel,
-      settingsOpen,
       routingOpen,
       paramsPanelOpen,
-      setSettingsOpen,
       setRoutingOpen,
       setParamsPanelOpen,
       refreshMeta,
@@ -219,7 +214,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       status,
       metrics,
       statusLabel,
-      settingsOpen,
       routingOpen,
       paramsPanelOpen,
       refreshMeta,

@@ -143,7 +143,15 @@ function pdfSafe(value: string): string {
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/\u2013|\u2014/g, "-")
     .replace(/\u2026/g, "...")
-    .replace(/[^\x20-\x7E]/g, "?");
+    .replace(/[^\x20-\x7E\u00A0-\u00FF]/g, "?");
+}
+
+function latin1Encode(value: string): Uint8Array {
+  const out = new Uint8Array(value.length);
+  for (let index = 0; index < value.length; index += 1) {
+    out[index] = value.charCodeAt(index) & 0xff;
+  }
+  return out;
 }
 
 function wrapPdfLine(text: string, width: number): string[] {
@@ -201,7 +209,9 @@ export function markdownToPdf(markdown: string): Uint8Array {
     return objects.length;
   };
 
-  const fontId = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+  const fontId = add(
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+  );
   const pageIds: number[] = [];
   const contentIds: number[] = [];
 
@@ -234,12 +244,11 @@ export function markdownToPdf(markdown: string): Uint8Array {
   );
   const catalogId = add(`<< /Type /Catalog /Pages ${catalogPagesId} 0 R >>`);
 
-  const encoder = new TextEncoder();
-  const chunks: Uint8Array[] = [encoder.encode("%PDF-1.4\n")];
+  const chunks: Uint8Array[] = [latin1Encode("%PDF-1.4\n")];
   const offsets = [0];
   let offset = chunks[0].length;
   objects.forEach((body, index) => {
-    const obj = encoder.encode(`${index + 1} 0 obj\n${body}\nendobj\n`);
+    const obj = latin1Encode(`${index + 1} 0 obj\n${body}\nendobj\n`);
     offsets.push(offset);
     chunks.push(obj);
     offset += obj.length;
@@ -261,7 +270,7 @@ export function markdownToPdf(markdown: string): Uint8Array {
     String(xrefStart),
     "%%EOF",
   ].join("\n");
-  chunks.push(encoder.encode(xref));
+  chunks.push(latin1Encode(xref));
   const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
   const out = new Uint8Array(total);
   let cursor = 0;

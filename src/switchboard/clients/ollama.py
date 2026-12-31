@@ -20,7 +20,7 @@ OLLAMA_KEEP_ALIVE: int | str = -1
 OLLAMA_NUM_CTX_MIN = 512
 OLLAMA_NUM_CTX_MAX = 4096
 # Back-compat alias used by tests / callers that expect a single default.
-OLLAMA_NUM_CTX = 2048
+OLLAMA_NUM_CTX = 4096
 OLLAMA_CONNECT_TIMEOUT_S = 10.0
 # Small local models otherwise loop the same CV sentence until num_predict.
 OLLAMA_REPEAT_PENALTY = 1.18

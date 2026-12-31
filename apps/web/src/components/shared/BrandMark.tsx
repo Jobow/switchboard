@@ -27,11 +27,11 @@ export default function BrandMark({
 }: BrandMarkProps) {
   const accentStroke =
     tone === "on-brand"
-      ? "var(--color-dark-primary, #60a5fa)"
-      : "var(--color-primary, #0070f3)";
+      ? "var(--color-dark-primary, #e8a05a)"
+      : "var(--color-primary, #c56a12)";
   const pinholeFill =
     tone === "on-brand"
-      ? "var(--color-brand-navy, #080840)"
+      ? "var(--color-brand-navy, #2c2118)"
       : "var(--background, #ffffff)";
 
   return (

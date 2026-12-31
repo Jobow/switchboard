@@ -2,8 +2,10 @@
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { Icon } from "@iconify/react";
-import BreadcrumbComp from "@/app/(dashboard)/layout/shared/breadcrumb/BreadcrumbComp";
+import AdminPageHeader from "../layout/AdminPageHeader";
 import CardBox from "@/components/shared/CardBox";
+import ConfirmDialog from "@/components/shared/ConfirmDialog";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,22 +18,46 @@ import {
   ATTACH_MIN_BYTES,
 } from "@/lib/attachments";
 import { adminErrorMessage } from "@/lib/adminErrors";
+import {
+  MAX_INFLIGHT,
+  ollamaParallelLabel,
+  overflowHelp,
+  slotCountLabel,
+  slotMismatchMessage,
+} from "@/lib/hostConcurrency";
 import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
+
+type HostLive = {
+  local_inflight?: number;
+  local_in_use?: number;
+  cloud_inflight?: number;
+  cloud_in_use?: number;
+  ollama_num_parallel?: number | null;
+  slots_match_ollama?: boolean;
+};
 
 type HostDoc = {
   source?: string;
   rate_limit?: { requests_per_minute?: number };
-  concurrency?: { local_inflight?: number; cloud_inflight?: number };
+  concurrency?: {
+    local_inflight?: number;
+    cloud_inflight?: number;
+    auto_overflow_when_busy?: boolean;
+    auto_overflow_wait_seconds?: number;
+  };
   audit?: { log_prompts?: boolean; dir?: string };
   auth?: { enabled?: boolean };
   uploads?: { max_bytes?: number };
+  live?: HostLive;
 };
 
-const BCrumb = [
-  { to: "/admin", title: "Admin" },
-  { title: "Host" },
-];
+function persistableHost(doc: HostDoc | null): string {
+  if (!doc) return "";
+  const { live: _live, ...rest } = doc;
+  void _live;
+  return JSON.stringify(rest);
+}
 
 export default function AdminHostPage() {
   const { token, user, refreshMeta } = useApp();
@@ -39,30 +65,80 @@ export default function AdminHostPage() {
   const [doc, setDoc] = useState<HostDoc | null>(null);
   const [baseline, setBaseline] = useState("");
   const [busy, setBusy] = useState(false);
+  const [resetOpen, setResetOpen] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const canMutate = isAdminRole(user?.role);
   const locked = busy || !canMutate;
-  const dirty = Boolean(doc) && JSON.stringify(doc) !== baseline;
+  const dirty = Boolean(doc) && persistableHost(doc) !== baseline;
 
   const applyDoc = useCallback((next: HostDoc) => {
     setDoc(next);
-    setBaseline(JSON.stringify(next));
+    setBaseline(persistableHost(next));
     setLoadError(null);
   }, []);
 
-  const load = useCallback(async () => {
-    const res = await apiFetch("/admin/host", token);
-    if (!res.ok) {
-      setLoadError(await adminErrorMessage(res, "Could not load host settings."));
-      return;
-    }
-    const body = await res.json();
-    applyDoc(body.data as HostDoc);
-  }, [applyDoc, token]);
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const res = await apiFetch("/admin/host", token, { signal });
+        if (signal?.aborted) return;
+        if (!res.ok) {
+          setLoadError(await adminErrorMessage(res, "Could not load host settings."));
+          return;
+        }
+        const body = await res.json();
+        if (signal?.aborted) return;
+        applyDoc(body.data as HostDoc);
+      } catch {
+        if (signal?.aborted) return;
+        setLoadError("Could not load host settings.");
+      }
+    },
+    [applyDoc, token],
+  );
 
   useEffect(() => {
-    void load();
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
   }, [load]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let inFlight = false;
+    const tick = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const res = await apiFetch("/admin/host", token, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || !res.ok) return;
+        const body = await res.json();
+        if (controller.signal.aborted) return;
+        const next = body.data as HostDoc;
+        setDoc((current) => {
+          if (!current) {
+            setBaseline(persistableHost(next));
+            setLoadError(null);
+            return next;
+          }
+          return { ...current, live: next.live };
+        });
+      } catch {
+        /* keep the last occupancy snapshot if a poll fails */
+      } finally {
+        inFlight = false;
+      }
+    };
+    const timer = window.setInterval(() => {
+      void tick();
+    }, 5000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [token]);
 
   async function onSave(event: FormEvent) {
     event.preventDefault();
@@ -117,53 +193,118 @@ export default function AdminHostPage() {
 
   if (!doc) {
     return (
-      <>
-        <BreadcrumbComp
+      <div className="flex flex-col gap-4">
+        <AdminPageHeader
           title="Host"
-          subtitle="Rate limits, upload size, concurrency caps, and audit behavior for this Switchboard host."
-          items={BCrumb}
+          subtitle="Local and cloud slots, overflow, upload size, rate limits, and audit behavior for this Switchboard host."
         />
-        <CardBox className="max-w-4xl border border-border/60">
+        <CardBox>
           {loadError ? (
-            <p className="py-6 text-sm text-error">{loadError}</p>
+            <Alert variant="lighterror">
+              <AlertDescription>{loadError}</AlertDescription>
+            </Alert>
           ) : (
-            <div className="flex items-center gap-2 text-sm text-darklink py-6">
+            <div className="flex items-center gap-2 text-sm text-darklink py-4">
               <Icon icon="solar:refresh-linear" height={18} className="animate-spin" />
               Loading host settings…
             </div>
           )}
         </CardBox>
-      </>
+      </div>
     );
   }
 
   return (
-    <form onSubmit={onSave}>
-      <BreadcrumbComp
+    <form onSubmit={onSave} className="flex flex-col gap-4">
+      <AdminPageHeader
         title="Host"
-        subtitle="Rate limits, upload size, concurrency caps, and audit behavior. Secrets stay in environment variables."
-        items={BCrumb}
+        subtitle="Local and cloud slots, overflow, upload size, rate limits, and audit behavior. Secrets stay in environment variables."
         actions={
-          <Badge variant="lightInfo">Source · {doc.source || "toml"}</Badge>
+          <>
+            <Badge variant="lightInfo">Source · {doc.source || "toml"}</Badge>
+            {canMutate ? (
+              <>
+                <Button type="submit" size="sm" className="rounded-xl" disabled={busy || !dirty}>
+                  {busy ? "Saving…" : dirty ? "Save host" : "Saved"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="rounded-xl"
+                  disabled={busy}
+                  onClick={() => setResetOpen(true)}
+                >
+                  Reset to TOML
+                </Button>
+              </>
+            ) : null}
+          </>
         }
       />
 
       {!canMutate ? (
-        <div className="mb-5 flex items-center gap-2.5 rounded-xl border border-border bg-muted/40 px-4 py-3 text-sm text-darklink max-w-4xl">
-          <Icon icon="solar:info-circle-linear" height={18} className="shrink-0" />
-          <span>Operators can view host settings. Only admins can save changes.</span>
-        </div>
+        <Alert variant="lightinfo">
+          <AlertDescription>
+            Operators can view host settings. Only admins can save changes.
+          </AlertDescription>
+        </Alert>
       ) : null}
 
-      <fieldset disabled={locked} className="min-w-0 border-0 p-0 m-0 max-w-4xl">
-        <div className="flex flex-col gap-6">
-          <CardBox className="border border-border/60">
-            <h5 className="card-title">Throughput &amp; concurrency</h5>
-            <p className="text-sm text-darklink mt-1 mb-6">
-              Guard local GPU and cloud backends against burst traffic.
+      <fieldset disabled={locked} className="min-w-0 border-0 p-0 m-0">
+        <div className="grid gap-3 xl:grid-cols-3 items-start">
+          <CardBox>
+            <h2 className="font-title text-title-md">Local and cloud slots</h2>
+            <p className="text-sm text-darklink mt-1 mb-3">
+              How many chats this host can run at once. Keep local slots equal
+              to Ollama parallel so teammates do not wait inside Ollama.
             </p>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+            <div
+              className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-3"
+              aria-live="polite"
+            >
+              <div className="rounded-xl border border-light-outline-variant/60 dark:border-dark-outline-variant/60 px-3 py-2">
+                <p className="font-label text-label-sm uppercase tracking-wide text-light-on-surface-variant">
+                  Local now
+                </p>
+                <p className="mt-1 font-code text-code-sm" data-testid="local-occupancy">
+                  {slotCountLabel(doc.live?.local_in_use, doc.live?.local_inflight)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-light-outline-variant/60 dark:border-dark-outline-variant/60 px-3 py-2">
+                <p className="font-label text-label-sm uppercase tracking-wide text-light-on-surface-variant">
+                  Cloud now
+                </p>
+                <p className="mt-1 font-code text-code-sm" data-testid="cloud-occupancy">
+                  {slotCountLabel(doc.live?.cloud_in_use, doc.live?.cloud_inflight)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-light-outline-variant/60 dark:border-dark-outline-variant/60 px-3 py-2">
+                <p className="font-label text-label-sm uppercase tracking-wide text-light-on-surface-variant">
+                  Ollama parallel
+                </p>
+                <p className="mt-1 font-code text-code-sm" data-testid="ollama-parallel">
+                  {ollamaParallelLabel(doc.live?.ollama_num_parallel)}
+                </p>
+              </div>
+            </div>
+
+            {slotMismatchMessage(
+              doc.concurrency?.local_inflight,
+              doc.live?.ollama_num_parallel,
+            ) ? (
+              <Alert variant="lightwarning" className="mb-4">
+                <AlertDescription>
+                  {slotMismatchMessage(
+                    doc.concurrency?.local_inflight,
+                    doc.live?.ollama_num_parallel,
+                  )}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            <div className="grid grid-cols-1 gap-4">
               <div>
                 <Label htmlFor="rpm">Requests per minute</Label>
                 <Input
@@ -173,10 +314,16 @@ export default function AdminHostPage() {
                   min={1}
                   value={doc.rate_limit?.requests_per_minute ?? 30}
                   onChange={(e) =>
-                    setDoc({
-                      ...doc,
-                      rate_limit: { requests_per_minute: Number(e.target.value) },
-                    })
+                    setDoc((current) =>
+                      current
+                        ? {
+                            ...current,
+                            rate_limit: {
+                              requests_per_minute: Number(e.target.value),
+                            },
+                          }
+                        : current,
+                    )
                   }
                 />
                 <p className="text-xs text-darklink mt-1.5">
@@ -185,60 +332,104 @@ export default function AdminHostPage() {
               </div>
 
               <div>
-                <Label htmlFor="local-inflight">Local inflight</Label>
+                <Label htmlFor="local-inflight">Local slots</Label>
                 <Input
                   id="local-inflight"
                   className="mt-2"
                   type="number"
                   min={1}
-                  value={doc.concurrency?.local_inflight ?? 1}
+                  max={MAX_INFLIGHT}
+                  aria-describedby="local-inflight-help"
+                  value={doc.concurrency?.local_inflight ?? 4}
                   onChange={(e) =>
-                    setDoc({
-                      ...doc,
-                      concurrency: {
-                        ...doc.concurrency,
-                        local_inflight: Number(e.target.value),
-                      },
-                    })
+                    setDoc((current) =>
+                      current
+                        ? {
+                            ...current,
+                            concurrency: {
+                              ...current.concurrency,
+                              local_inflight: Number(e.target.value),
+                            },
+                          }
+                        : current,
+                    )
                   }
                 />
-                <p className="text-xs text-darklink mt-1.5">
-                  Max parallel local GPU requests.
+                <p id="local-inflight-help" className="text-xs text-darklink mt-1.5">
+                  Max parallel local GPU chats, 1–{MAX_INFLIGHT}. Keep this
+                  equal to Ollama parallel. Changing Ollama itself still needs
+                  scripts/host/set-ollama-parallel.ps1 on the Windows host,
+                  then a Compose restart so this page can read the new count.
                 </p>
               </div>
 
               <div>
-                <Label htmlFor="cloud-inflight">Cloud inflight</Label>
+                <Label htmlFor="cloud-inflight">Cloud slots</Label>
                 <Input
                   id="cloud-inflight"
                   className="mt-2"
                   type="number"
                   min={1}
+                  max={MAX_INFLIGHT}
                   value={doc.concurrency?.cloud_inflight ?? 4}
                   onChange={(e) =>
-                    setDoc({
-                      ...doc,
-                      concurrency: {
-                        ...doc.concurrency,
-                        cloud_inflight: Number(e.target.value),
-                      },
-                    })
+                    setDoc((current) =>
+                      current
+                        ? {
+                            ...current,
+                            concurrency: {
+                              ...current.concurrency,
+                              cloud_inflight: Number(e.target.value),
+                            },
+                          }
+                        : current,
+                    )
                   }
                 />
                 <p className="text-xs text-darklink mt-1.5">
-                  Max parallel cloud API calls.
+                  Max parallel cloud API calls, 1–{MAX_INFLIGHT}.
                 </p>
+              </div>
+
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <Label htmlFor="auto-overflow">
+                    Overflow to cloud when local is busy
+                  </Label>
+                  <p id="auto-overflow-help" className="text-xs text-darklink mt-1">
+                    {overflowHelp(doc.concurrency?.auto_overflow_when_busy ?? true)}
+                  </p>
+                </div>
+                <Switch
+                  id="auto-overflow"
+                  aria-describedby="auto-overflow-help"
+                  disabled={locked}
+                  checked={doc.concurrency?.auto_overflow_when_busy ?? true}
+                  onCheckedChange={(checked) =>
+                    setDoc((current) =>
+                      current
+                        ? {
+                            ...current,
+                            concurrency: {
+                              ...current.concurrency,
+                              auto_overflow_when_busy: checked,
+                            },
+                          }
+                        : current,
+                    )
+                  }
+                />
               </div>
             </div>
           </CardBox>
 
-          <CardBox className="border border-border/60">
-            <h5 className="card-title">Attachments</h5>
-            <p className="text-sm text-darklink mt-1 mb-6">
+          <CardBox>
+            <h2 className="font-title text-title-md">Attachments</h2>
+            <p className="text-sm text-darklink mt-1 mb-3">
               Cap how large a chat upload can be. Chat uses this limit immediately
               after save.
             </p>
-            <div className="max-w-xs">
+            <div>
               <Label htmlFor="upload-kb">Max upload size (KB)</Label>
               <Input
                 id="upload-kb"
@@ -264,11 +455,22 @@ export default function AdminHostPage() {
                 KB. Default is 512 KB.
               </p>
             </div>
+            <div className="mt-4 rounded-xl border border-light-outline-variant/60 dark:border-dark-outline-variant/60 bg-light-surface-container/50 dark:bg-dark-surface-container/40 px-3 py-2">
+              <p className="font-label text-label-sm uppercase tracking-wide text-light-on-surface-variant">
+                Chat uses
+              </p>
+              <p className="mt-1 font-code text-code-sm">
+                {(doc.uploads?.max_bytes ?? ATTACH_MAX_BYTES).toLocaleString()} bytes
+              </p>
+              <p className="mt-1 text-xs text-darklink">
+                Applies to the next chat upload after save.
+              </p>
+            </div>
           </CardBox>
 
-          <CardBox className="border border-border/60">
-            <h5 className="card-title">Audit &amp; security</h5>
-            <p className="text-sm text-darklink mt-1 mb-5">
+          <CardBox>
+            <h2 className="font-title text-title-md">Audit and security</h2>
+            <p className="text-sm text-darklink mt-1 mb-3">
               Control what gets recorded on disk and verify host authentication status.
             </p>
 
@@ -310,30 +512,19 @@ export default function AdminHostPage() {
               </div>
             </div>
 
-            {canMutate ? (
-              <div className="mt-6 pt-5 border-t border-border/70 flex items-center gap-3">
-                <Button type="submit" className="rounded-xl" disabled={busy || !dirty}>
-                  <Icon
-                    icon={busy ? "solar:refresh-linear" : "solar:diskette-outline"}
-                    height={18}
-                    className={busy ? "animate-spin" : ""}
-                  />
-                  {busy ? "Saving…" : dirty ? "Save host" : "Saved"}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="rounded-xl"
-                  disabled={busy}
-                  onClick={() => void onReset()}
-                >
-                  Reset to TOML
-                </Button>
-              </div>
-            ) : null}
           </CardBox>
         </div>
       </fieldset>
+      <ConfirmDialog
+        open={resetOpen}
+        kind="host-reset"
+        busy={busy}
+        onOpenChange={setResetOpen}
+        onConfirm={() => {
+          setResetOpen(false);
+          void onReset();
+        }}
+      />
     </form>
   );
 }

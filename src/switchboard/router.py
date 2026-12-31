@@ -14,7 +14,15 @@ import httpx
 from switchboard.clients import ollama, openai_compat
 from switchboard.config import ALLOWED_PROFILES, SwitchboardConfig, ProfileConfig, load_config
 from switchboard.context.assemble import assemble_route_context
-from switchboard.gate import RouteGate
+from switchboard.context.followup import (
+    is_analysis_request,
+    is_source_restatement,
+    needs_source_coverage,
+    sanitize_document_reply,
+    should_sanitize_reply,
+)
+from switchboard.context.packer import ANALYSIS_REPAIR_PROMPT
+from switchboard.gate import GateCancelled, GateFullError, RouteGate
 from switchboard.log import append_failure, append_run
 from switchboard.messages import (
     LOCAL_ATTACHMENT_EXCERPT_CHARS,
@@ -28,7 +36,7 @@ from switchboard.result import BackendResult, RouteResult, StreamDelta
 from switchboard.system_prompt import SYSTEM_PROMPT
 
 START_COMMANDS = {
-    "ollama": "Start Ollama, then run .\\scripts\\check-ollama.ps1",
+    "ollama": "Start Ollama, then run .\\scripts\\host\\check-ollama.ps1",
     "unsloth": "Run switchboard local stop, then python -m switchboard.unsloth_serve from .venv-unsloth",
 }
 
@@ -379,6 +387,351 @@ def _down_error(target: str, cause: Exception, config: SwitchboardConfig) -> Rou
     return RouterError(f"{target} is unavailable. {command}. ({detail})")
 
 
+def _busy_error(target: str) -> RouterError:
+    kind = "cloud" if target == "cloud" else "local"
+    return RouterError(f"{kind} route is busy; retry shortly")
+
+
+def _route_error(target: str, cause: Exception, config: SwitchboardConfig) -> Exception:
+    if isinstance(cause, RouterError):
+        return cause
+    if isinstance(cause, GateFullError):
+        return _busy_error(target)
+    if isinstance(cause, GateCancelled):
+        return RouterError("client disconnected")
+    return _down_error(target, cause, config)
+
+
+def _remaining_wait_s(deadline_at: float) -> float:
+    return max(0.05, deadline_at - time.perf_counter())
+
+
+def _auto_overflow_allowed(
+    *,
+    requested_route: str,
+    chosen: str,
+    settings: SwitchboardConfig,
+) -> bool:
+    del requested_route
+    if chosen not in LOCAL_TARGETS:
+        return False
+    if not settings.auto_overflow_when_busy:
+        return False
+    return bool(settings.cloud_configured)
+
+
+def _acquire_slot(
+    gate: RouteGate,
+    target: str,
+    *,
+    timeout_s: float,
+    should_cancel: Callable[[], bool] | None = None,
+) -> None:
+    gate.acquire(target, timeout_s=timeout_s, should_cancel=should_cancel)
+
+
+def _admit_target(
+    gate: RouteGate | None,
+    *,
+    requested_route: str,
+    chosen: str,
+    settings: SwitchboardConfig,
+    deadline_at: float,
+    should_cancel: Callable[[], bool] | None = None,
+) -> tuple[str, bool]:
+    """Take a slot. Busy local overflows to cloud immediately when allowed."""
+    if gate is None:
+        return chosen, False
+    remaining = _remaining_wait_s(deadline_at)
+    overflow = _auto_overflow_allowed(
+        requested_route=requested_route, chosen=chosen, settings=settings
+    )
+    if overflow:
+        if should_cancel is not None and should_cancel():
+            raise GateCancelled("local wait cancelled")
+        if gate.try_acquire(chosen):
+            return chosen, False
+        _acquire_slot(
+            gate,
+            "cloud",
+            timeout_s=_remaining_wait_s(deadline_at),
+            should_cancel=should_cancel,
+        )
+        return "cloud", True
+    _acquire_slot(
+        gate,
+        chosen,
+        timeout_s=remaining,
+        should_cancel=should_cancel,
+    )
+    return chosen, False
+
+
+def _stream_acquire_slot(
+    gate: RouteGate,
+    target: str,
+    *,
+    timeout_s: float,
+    should_cancel: Callable[[], bool] | None,
+    route: str,
+    model: str,
+    profile: str,
+    explain: dict[str, Any],
+) -> Iterator[dict[str, Any]]:
+    result_q: queue.Queue[tuple[str, Exception | None]] = queue.Queue(maxsize=1)
+    started = time.perf_counter()
+    abandoned = threading.Event()
+    acquired = threading.Event()
+    handed_off = False
+
+    def wait_cancelled() -> bool:
+        if abandoned.is_set():
+            return True
+        return bool(should_cancel is not None and should_cancel())
+
+    def worker() -> None:
+        try:
+            gate.acquire(target, timeout_s=timeout_s, should_cancel=wait_cancelled)
+            acquired.set()
+            result_q.put(("ok", None))
+        except Exception as exc:  # noqa: BLE001 — surface to stream caller
+            result_q.put(("err", exc))
+
+    worker_thread = threading.Thread(
+        target=worker, name="route-gate-wait", daemon=True
+    )
+    worker_thread.start()
+    announced = False
+    try:
+        while True:
+            try:
+                kind, value = result_q.get(
+                    timeout=0.05 if not announced else TTFT_HEARTBEAT_S
+                )
+            except queue.Empty:
+                announced = True
+                yield {
+                    "type": "status",
+                    "phase": "queued",
+                    "route": route,
+                    "model": model,
+                    "profile": profile,
+                    "wait_ms": int((time.perf_counter() - started) * 1000),
+                    "explain": explain,
+                }
+                continue
+            if kind == "err" and value is not None:
+                raise value
+            handed_off = True
+            return
+    finally:
+        abandoned.set()
+        worker_thread.join(timeout=1.0)
+        if acquired.is_set() and not handed_off:
+            try:
+                gate.release(target)
+            except ValueError:
+                pass
+
+
+def _clean_model_reply(
+    text: str,
+    prompt_text: str,
+    *,
+    has_attachments: bool,
+) -> str:
+    if should_sanitize_reply(prompt_text, has_attachments=has_attachments):
+        return sanitize_document_reply(text)
+    return text
+
+
+def _release_hold(gate: RouteGate | None, held: str | None) -> None:
+    if gate is None or held is None:
+        return
+    try:
+        gate.release(held)
+    except ValueError:
+        pass
+
+
+def _restore_route_hold(
+    gate: RouteGate | None,
+    held_now: str | None,
+    original: str | None,
+    *,
+    timeout_s: float = 5.0,
+    should_cancel: Callable[[], bool] | None = None,
+) -> str | None:
+    """Return the original gate slot after a failed fallback repair."""
+    if gate is None:
+        return original
+    if held_now is not None and held_now != original:
+        _release_hold(gate, held_now)
+    if original is None or held_now == original:
+        return original
+    try:
+        gate.acquire(
+            original,
+            timeout_s=timeout_s,
+            should_cancel=should_cancel,
+        )
+    except (GateFullError, GateCancelled):
+        return None
+    return original
+
+
+def _should_repair_analysis(
+    prompt_text: str,
+    response_text: str,
+    *,
+    has_attachments: bool,
+) -> bool:
+    if not has_attachments:
+        return False
+    if needs_source_coverage(prompt_text) or not is_analysis_request(prompt_text):
+        return False
+    return is_source_restatement(response_text)
+
+
+def _repair_restated_analysis(
+    *,
+    prompt_text: str,
+    response_text: str,
+    used: str,
+    packed_messages: list[dict[str, str]],
+    packed_explain: dict[str, Any],
+    prepared: list[dict[str, str]],
+    settings: SwitchboardConfig,
+    client: httpx.Client,
+    deadline_at: float,
+    active_profile: ProfileConfig,
+    directory: Any | None,
+    user_id: str | None,
+    thread_id: str | None,
+    attachment_ids: list[str] | None,
+    has_attachments: bool,
+    gate: RouteGate | None,
+    held: str | None,
+    should_cancel: Callable[[], bool] | None = None,
+    hold_box: dict[str, str | None] | None = None,
+) -> dict[str, Any] | None:
+    """Retry or fall back when an analysis reply restates the source file."""
+    if not _should_repair_analysis(
+        prompt_text, response_text, has_attachments=has_attachments
+    ):
+        return None
+
+    other = _other_side(used, settings.local_backend) if used in LOCAL_TARGETS else None
+    repair_target = other if _can_fallback_to(other, settings) else used
+    repair_messages = packed_messages
+    repair_context: dict[str, Any] = dict(packed_explain)
+    fallback = False
+    failed_side: str | None = None
+    fallback_reason: str | None = None
+    next_held = held
+
+    def _set_hold(value: str | None) -> None:
+        nonlocal next_held
+        next_held = value
+        if hold_box is not None:
+            hold_box["held"] = value
+
+    try:
+        if repair_target != used:
+            if gate is not None and next_held is not None:
+                gate.release(next_held)
+                _set_hold(None)
+            if gate is not None:
+                _acquire_slot(
+                    gate,
+                    repair_target,
+                    timeout_s=_remaining_wait_s(deadline_at),
+                    should_cancel=should_cancel,
+                )
+                _set_hold(repair_target)
+            repair_messages, packed_cloud = _pack_messages(
+                prepared,
+                target=repair_target,
+                settings=settings,
+                client=client,
+                max_completion_tokens=active_profile.max_completion_tokens,
+                directory=directory,
+                user_id=user_id,
+                thread_id=thread_id,
+                attachment_ids=attachment_ids,
+            )
+            repair_context = packed_cloud
+            fallback = True
+            failed_side = used
+            fallback_reason = "analysis_restatement"
+        repair_messages = [
+            *repair_messages,
+            {"role": "assistant", "content": response_text},
+            {"role": "user", "content": ANALYSIS_REPAIR_PROMPT},
+        ]
+        backend = _try_call(
+            repair_target,
+            messages=repair_messages,
+            settings=settings,
+            client=client,
+            deadline_at=deadline_at,
+            min_remaining=DEADLINE_FLOOR_S,
+            profile=_profile_for_packed_target(
+                active_profile,
+                repair_target,
+                repair_context,
+            ),
+        )
+        repaired = _clean_model_reply(
+            backend.response,
+            prompt_text,
+            has_attachments=has_attachments,
+        )
+        if is_source_restatement(repaired):
+            restored = _restore_route_hold(
+                gate,
+                next_held,
+                held,
+                timeout_s=_remaining_wait_s(deadline_at),
+                should_cancel=should_cancel,
+            )
+            _set_hold(restored)
+            return {"held": restored}
+        _set_hold(next_held)
+        return {
+            "response": repaired,
+            "route": repair_target,
+            "model": backend.model,
+            "prompt_tokens": backend.prompt_tokens,
+            "completion_tokens": backend.completion_tokens,
+            "fallback": fallback,
+            "failed_side": failed_side,
+            "fallback_reason": fallback_reason,
+            "context": repair_context if fallback else None,
+            "held": next_held,
+        }
+    except (GateFullError, GateCancelled):
+        restored = _restore_route_hold(
+            gate,
+            next_held,
+            held,
+            timeout_s=_remaining_wait_s(deadline_at),
+            should_cancel=should_cancel,
+        )
+        _set_hold(restored)
+        raise
+    except Exception:
+        restored = _restore_route_hold(
+            gate,
+            next_held,
+            held,
+            timeout_s=_remaining_wait_s(deadline_at),
+            should_cancel=should_cancel,
+        )
+        _set_hold(restored)
+        return {"held": restored}
+
+
 def _try_call(
     target: str,
     *,
@@ -500,6 +853,7 @@ def route_prompt(
     used = chosen
     failed_side: str | None = None
     fallback = False
+    fallback_reason: str | None = None
     held: str | None = None
     context_explain: dict[str, Any] = {}
     try:
@@ -514,9 +868,32 @@ def route_prompt(
             thread_id=thread_id,
             attachment_ids=attachment_ids,
         )
+        admitted, overflowed = _admit_target(
+            gate,
+            requested_route=route,
+            chosen=chosen,
+            settings=settings,
+            deadline_at=deadline_at,
+        )
         if gate is not None:
-            gate.acquire_or_raise(chosen)
-            held = chosen
+            held = admitted
+        if overflowed:
+            used = admitted
+            failed_side = chosen
+            fallback = True
+            fallback_reason = "local_busy"
+            chosen = admitted
+            packed_messages, context_explain = _pack_messages(
+                prepared,
+                target=chosen,
+                settings=settings,
+                client=client,
+                max_completion_tokens=active_profile.max_completion_tokens,
+                directory=directory,
+                user_id=user_id,
+                thread_id=thread_id,
+                attachment_ids=attachment_ids,
+            )
         try:
             backend = _try_call(
                 chosen,
@@ -534,11 +911,7 @@ def route_prompt(
             can_fallback = _can_fallback_to(other, settings)
             deadline_hit = isinstance(first_exc, DeadlineExceeded)
             if deadline_hit or not can_fallback or other is None:
-                error = (
-                    first_exc
-                    if isinstance(first_exc, RouterError)
-                    else _down_error(chosen, first_exc, settings)
-                )
+                error = _route_error(chosen, first_exc, settings)
                 append_failure(
                     runs_dir=log_dir,
                     prompt=prompt_text,
@@ -553,7 +926,11 @@ def route_prompt(
                 gate.release(held)
                 held = None
             if gate is not None:
-                gate.acquire_or_raise(other)
+                _acquire_slot(
+                    gate,
+                    other,
+                    timeout_s=_remaining_wait_s(deadline_at),
+                )
                 held = other
             try:
                 packed_messages, context_explain = _pack_messages(
@@ -596,15 +973,63 @@ def route_prompt(
             used = other
             failed_side = chosen
             fallback = True
+            fallback_reason = "error"
+        response_text = _clean_model_reply(
+            backend.response,
+            prompt_text,
+            has_attachments=has_attachments,
+        )
+        hold_box: dict[str, str | None] = {"held": held}
+        repair = _repair_restated_analysis(
+            prompt_text=prompt_text,
+            response_text=response_text,
+            used=used,
+            packed_messages=packed_messages,
+            packed_explain=context_explain,
+            prepared=prepared,
+            settings=settings,
+            client=client,
+            deadline_at=deadline_at,
+            active_profile=active_profile,
+            directory=directory,
+            user_id=user_id,
+            thread_id=thread_id,
+            attachment_ids=attachment_ids,
+            has_attachments=has_attachments,
+            gate=gate,
+            held=held,
+            hold_box=hold_box,
+        )
+        held = hold_box.get("held", held)
+        if repair is not None:
+            held = repair.get("held", held)
+        if repair is not None and repair.get("response"):
+            response_text = str(repair["response"])
+            used = str(repair["route"])
+            backend = BackendResult(
+                response=response_text,
+                model=str(repair["model"]),
+                prompt_tokens=int(repair["prompt_tokens"]),
+                completion_tokens=int(repair["completion_tokens"]),
+            )
+            if repair["fallback"]:
+                fallback = True
+                failed_side = repair["failed_side"]
+                fallback_reason = repair["fallback_reason"]
+            if repair["context"]:
+                context_explain = dict(repair["context"])
+            held = repair["held"]
     finally:
-        if gate is not None and held is not None:
-            gate.release(held)
+        live_held = held
+        if "hold_box" in locals() and isinstance(hold_box, dict):
+            live_held = hold_box.get("held", held)
+        _release_hold(gate, live_held)
         if owns_client:
             client.close()
 
     latency_ms = (time.perf_counter() - started) * 1000
     result = RouteResult(
-        response=backend.response,
+        response=response_text,
         route=used,
         local_backend=settings.local_backend,
         model=backend.model,
@@ -614,6 +1039,7 @@ def route_prompt(
         escalation_skipped=skipped,
         fallback=fallback,
         failed_side=failed_side,
+        fallback_reason=fallback_reason,
         score=decision.score,
         threshold=decision.threshold,
         reasons=decision.reasons,
@@ -689,6 +1115,7 @@ def stream_route_prompt(
     used = chosen
     failed_side: str | None = None
     fallback = False
+    fallback_reason: str | None = None
     full_text_parts: list[str] = []
     model_name = (
         _model_for(chosen, settings)
@@ -747,11 +1174,7 @@ def stream_route_prompt(
         did_fallback: bool,
         side: str,
     ) -> dict[str, Any]:
-        error = (
-            exc
-            if isinstance(exc, RouterError)
-            else _down_error(route_label, exc, settings)
-        )
+        error = _route_error(route_label, exc, settings)
         append_failure(
             runs_dir=log_dir,
             prompt=prompt_text,
@@ -788,8 +1211,66 @@ def stream_route_prompt(
             "explain": explain,
         }
         if gate is not None:
-            gate.acquire_or_raise(chosen)
-            held = chosen
+            remaining = _remaining_wait_s(deadline_at)
+            overflow = _auto_overflow_allowed(
+                requested_route=route, chosen=chosen, settings=settings
+            )
+            if overflow:
+                if should_cancel is not None and should_cancel():
+                    yield fail_open(
+                        GateCancelled("client disconnected"),
+                        route_label=chosen,
+                        did_fallback=False,
+                        side=chosen,
+                    )
+                    return
+                if gate.try_acquire(chosen):
+                    held = chosen
+                else:
+                    used = "cloud"
+                    yield from _stream_acquire_slot(
+                        gate,
+                        "cloud",
+                        timeout_s=_remaining_wait_s(deadline_at),
+                        should_cancel=should_cancel,
+                        route="cloud",
+                        model=_model_for("cloud", settings),
+                        profile=active_profile.name,
+                        explain=explain,
+                    )
+                    held = "cloud"
+                    failed_side = chosen
+                    fallback = True
+                    fallback_reason = "local_busy"
+                    chosen = "cloud"
+                    model_name = _model_for("cloud", settings)
+                    explain = {
+                        **explain,
+                        "fallback": True,
+                        "failed_side": failed_side,
+                        "fallback_reason": fallback_reason,
+                        "chosen": "cloud",
+                    }
+                    yield {
+                        "type": "status",
+                        "phase": "routing",
+                        "route": "cloud",
+                        "model": model_name,
+                        "profile": active_profile.name,
+                        "explain": explain,
+                    }
+            else:
+                yield from _stream_acquire_slot(
+                    gate,
+                    chosen,
+                    timeout_s=remaining,
+                    should_cancel=should_cancel,
+                    route=chosen,
+                    model=model_name,
+                    profile=active_profile.name,
+                    explain=explain,
+                )
+                held = chosen
         stream: Iterator[StreamDelta] | None = None
         stream_iter: Iterator[StreamDelta]
         first_delta: StreamDelta
@@ -870,7 +1351,16 @@ def stream_route_prompt(
                 gate.release(held)
                 held = None
             if gate is not None:
-                gate.acquire_or_raise(other)
+                yield from _stream_acquire_slot(
+                    gate,
+                    other,
+                    timeout_s=_remaining_wait_s(deadline_at),
+                    should_cancel=should_cancel,
+                    route=other,
+                    model=_model_for(other, settings),
+                    profile=active_profile.name,
+                    explain=explain,
+                )
                 held = other
             try:
                 stream = open_stream(other, min_remaining=DEADLINE_FLOOR_S)
@@ -893,15 +1383,19 @@ def stream_route_prompt(
             used = other
             failed_side = chosen
             fallback = True
+            fallback_reason = (
+                "ttft_timeout" if isinstance(first_exc, LocalTtftTimeout) else "error"
+            )
             model_name = (
                 _model_for(used, settings)
             )
-            if isinstance(first_exc, LocalTtftTimeout):
-                explain = {
-                    **explain,
-                    "fallback_reason": "ttft_timeout",
-                    "chosen": used,
-                }
+            explain = {
+                **explain,
+                "fallback": True,
+                "failed_side": failed_side,
+                "fallback_reason": fallback_reason,
+                "chosen": used,
+            }
 
         yield {
             "type": "meta",
@@ -910,10 +1404,14 @@ def stream_route_prompt(
             "profile": active_profile.name,
             "fallback": fallback,
             "failed_side": failed_side,
+            "fallback_reason": fallback_reason,
             "escalation_skipped": skipped,
             "explain": {
                 **explain,
                 "chosen": used,
+                "fallback": fallback,
+                "failed_side": failed_side,
+                "fallback_reason": fallback_reason,
             },
         }
 
@@ -968,7 +1466,92 @@ def stream_route_prompt(
                 yield event
 
         latency_ms = (time.perf_counter() - started) * 1000
-        response_text = "".join(full_text_parts)
+        response_text = _clean_model_reply(
+            "".join(full_text_parts),
+            prompt_text,
+            has_attachments=has_attachments,
+        )
+        packed_messages = packed_by_target.get(used) or messages_for(used)
+        repair = None
+        hold_box: dict[str, str | None] = {"held": held}
+        if _should_repair_analysis(
+            prompt_text, response_text, has_attachments=has_attachments
+        ):
+            repair_q: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
+
+            def _run_repair() -> None:
+                try:
+                    repair_q.put(
+                        (
+                            "ok",
+                            _repair_restated_analysis(
+                                prompt_text=prompt_text,
+                                response_text=response_text,
+                                used=used,
+                                packed_messages=packed_messages,
+                                packed_explain=context_explain,
+                                prepared=prepared,
+                                settings=settings,
+                                client=client,
+                                deadline_at=deadline_at,
+                                active_profile=active_profile,
+                                directory=directory,
+                                user_id=user_id,
+                                thread_id=thread_id,
+                                attachment_ids=attachment_ids,
+                                has_attachments=has_attachments,
+                                gate=gate,
+                                held=held,
+                                should_cancel=should_cancel,
+                                hold_box=hold_box,
+                            ),
+                        )
+                    )
+                except Exception as exc:  # noqa: BLE001 — surface after heartbeats
+                    repair_q.put(("error", exc))
+
+            repair_started = time.perf_counter()
+            repair_thread = threading.Thread(target=_run_repair, daemon=True)
+            repair_thread.start()
+            try:
+                while True:
+                    _abort_if_needed()
+                    try:
+                        kind, value = repair_q.get(timeout=TTFT_HEARTBEAT_S)
+                    except queue.Empty:
+                        yield {
+                            "type": "status",
+                            "phase": "thinking",
+                            "route": used,
+                            "model": model_name,
+                            "wait_ms": int((time.perf_counter() - repair_started) * 1000),
+                            "explain": explain,
+                        }
+                        continue
+                    if kind == "error":
+                        raise value
+                    repair = value
+                    break
+            finally:
+                repair_thread.join()
+                held = hold_box.get("held", held)
+        if repair is not None:
+            held = repair.get("held", held)
+        if repair is not None and repair.get("response"):
+            response_text = str(repair["response"])
+            used = str(repair["route"])
+            model_name = str(repair["model"])
+            prompt_tokens = int(repair["prompt_tokens"])
+            completion_tokens = int(repair["completion_tokens"])
+            if repair["fallback"]:
+                fallback = True
+                failed_side = repair["failed_side"]
+                fallback_reason = repair["fallback_reason"]
+            if repair["context"]:
+                context_explain = dict(repair["context"])
+                explain["context"] = context_explain
+            held = repair["held"]
+            latency_ms = (time.perf_counter() - started) * 1000
         thinking_text = "".join(thinking_parts)
         if not response_text.strip():
             error = RouterError("model returned an empty response")
@@ -998,6 +1581,7 @@ def stream_route_prompt(
             escalation_skipped=skipped,
             fallback=fallback,
             failed_side=failed_side,
+            fallback_reason=fallback_reason,
             score=decision.score,
             threshold=decision.threshold,
             reasons=decision.reasons,
@@ -1010,8 +1594,8 @@ def stream_route_prompt(
             secrets=(settings.cloud_api_key,),
         )
         done_explain = result.explain_dict()
-        if explain.get("fallback_reason"):
-            done_explain["fallback_reason"] = explain["fallback_reason"]
+        if fallback_reason:
+            done_explain["fallback_reason"] = fallback_reason
         # Prefer live stream explain (includes context) when result lacks it.
         if explain.get("context") and not done_explain.get("context"):
             done_explain["context"] = explain["context"]
@@ -1027,16 +1611,13 @@ def stream_route_prompt(
             "latency_ms": latency_ms,
             "fallback": fallback,
             "failed_side": failed_side,
+            "fallback_reason": fallback_reason,
             "escalation_skipped": skipped,
             "explain": done_explain,
         }
     except Exception as exc:
         # Mid-stream failure after tokens started: no fallback.
-        error = (
-            exc
-            if isinstance(exc, RouterError)
-            else _down_error(used, exc, settings)
-        )
+        error = _route_error(used, exc, settings)
         append_failure(
             runs_dir=log_dir,
             prompt=prompt_text,
@@ -1051,7 +1632,9 @@ def stream_route_prompt(
             "message": redact_secrets(str(error), settings.cloud_api_key),
         }
     finally:
-        if gate is not None and held is not None:
-            gate.release(held)
+        live_held = held
+        if "hold_box" in locals() and isinstance(hold_box, dict):
+            live_held = hold_box.get("held", held)
+        _release_hold(gate, live_held)
         if owns_client:
             client.close()

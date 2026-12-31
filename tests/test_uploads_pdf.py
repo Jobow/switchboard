@@ -1,6 +1,6 @@
 import pytest
 
-from switchboard.uploads import UploadError, excerpt_from_upload
+from switchboard.uploads import UploadError, extract_upload
 
 
 def _pdf_with_text(payload: str) -> bytes:
@@ -44,10 +44,11 @@ def _pdf_with_text(payload: str) -> bytes:
 
 def test_pdf_text_extracted() -> None:
     data = _pdf_with_text("Hello Switchboard PDF")
-    text = excerpt_from_upload("notes.pdf", data)
-    assert "Hello Switchboard PDF" in text
+    extracted = extract_upload("notes.pdf", data)
+    assert "Hello Switchboard PDF" in extracted.content
+    assert "Hello Switchboard PDF" in extracted.excerpt
 
 
 def test_unsupported_type_rejected() -> None:
     with pytest.raises(UploadError, match="unsupported"):
-        excerpt_from_upload("photo.png", b"not-a-png")
+        extract_upload("photo.png", b"not-a-png")

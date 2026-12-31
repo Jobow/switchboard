@@ -149,6 +149,152 @@ def test_host_put_updates_rate_limit(settings) -> None:
     assert client.app.state.runtime.effective.rate_limit_per_minute == 12
 
 
+def test_host_put_updates_overflow_knobs_without_replacing_gate(settings) -> None:
+    client, directory = _client(settings)
+    directory.create_user("boss", "password1", role="admin")
+    client.post("/auth/login", json={"username": "boss", "password": "password1"})
+    gate_before = client.app.state.gate
+    res = client.put(
+        "/admin/host",
+        json={
+            "concurrency": {
+                "auto_overflow_when_busy": False,
+                "auto_overflow_wait_seconds": 5,
+            }
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()["data"]["concurrency"]
+    assert data["auto_overflow_when_busy"] is False
+    assert data["auto_overflow_wait_seconds"] == 5
+    assert client.app.state.gate is gate_before
+    effective = client.app.state.runtime.effective
+    assert effective.auto_overflow_when_busy is False
+    assert effective.auto_overflow_wait_seconds == 5
+
+
+def test_host_reset_restores_overflow_defaults(settings) -> None:
+    client, directory = _client(settings)
+    directory.create_user("boss", "password1", role="admin")
+    client.post("/auth/login", json={"username": "boss", "password": "password1"})
+    client.put(
+        "/admin/host",
+        json={
+            "concurrency": {
+                "auto_overflow_when_busy": False,
+                "auto_overflow_wait_seconds": 3,
+            }
+        },
+    )
+    reset = client.post("/admin/host/reset")
+    assert reset.status_code == 200
+    data = reset.json()["data"]["concurrency"]
+    assert data["auto_overflow_when_busy"] is True
+    assert data["auto_overflow_wait_seconds"] == 8
+    assert data["local_inflight"] == 4
+    assert client.app.state.gate.local_inflight == 4
+
+
+def test_host_get_includes_live_slot_occupancy_and_ollama_parallel(
+    settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SWITCHBOARD_OLLAMA_NUM_PARALLEL", "4")
+    client, directory = _client(settings)
+    directory.create_user("boss", "password1", role="admin")
+    client.post("/auth/login", json={"username": "boss", "password": "password1"})
+    assert client.app.state.gate.try_acquire("ollama") is True
+    try:
+        res = client.get("/admin/host")
+    finally:
+        client.app.state.gate.release("ollama")
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert data["concurrency"]["local_inflight"] == 4
+    live = data["live"]
+    assert live["local_in_use"] == 1
+    assert live["cloud_in_use"] == 0
+    assert live["ollama_num_parallel"] == 4
+    assert live["slots_match_ollama"] is True
+
+
+def test_host_put_rejects_local_inflight_above_cap(settings) -> None:
+    client, directory = _client(settings)
+    directory.create_user("boss", "password1", role="admin")
+    client.post("/auth/login", json={"username": "boss", "password": "password1"})
+    res = client.put("/admin/host", json={"concurrency": {"local_inflight": 17}})
+    assert res.status_code == 400
+    assert client.app.state.gate.local_inflight == 4
+
+
+def test_host_put_rejects_cloud_inflight_above_cap(settings) -> None:
+    client, directory = _client(settings)
+    directory.create_user("boss", "password1", role="admin")
+    client.post("/auth/login", json={"username": "boss", "password": "password1"})
+    res = client.put("/admin/host", json={"concurrency": {"cloud_inflight": 17}})
+    assert res.status_code == 400
+    assert client.app.state.gate.cloud_inflight == 4
+
+
+def test_host_bootstrap_clamps_overlay_inflight_above_cap(settings) -> None:
+    directory = TeamDirectory()
+    directory.set_host_setting(
+        "host",
+        {"concurrency": {"local_inflight": 17, "cloud_inflight": 17}},
+    )
+    client, _ = _client(settings, directory)
+    directory.create_user("boss", "password1", role="admin")
+    client.post("/auth/login", json={"username": "boss", "password": "password1"})
+    res = client.get("/admin/host")
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert data["concurrency"]["local_inflight"] == 16
+    assert data["concurrency"]["cloud_inflight"] == 16
+    assert data["live"]["local_inflight"] == 16
+    assert client.app.state.gate.local_inflight == 16
+
+
+def test_host_put_does_not_persist_live_occupancy(settings) -> None:
+    client, directory = _client(settings)
+    directory.create_user("boss", "password1", role="admin")
+    client.post("/auth/login", json={"username": "boss", "password": "password1"})
+    current = client.get("/admin/host").json()["data"]
+    res = client.put("/admin/host", json=current)
+    assert res.status_code == 200
+    assert "live" in res.json()["data"]
+    stored = directory.get_host_setting("host") or {}
+    assert "live" not in stored
+    assert "local_in_use" not in (stored.get("concurrency") or {})
+
+
+def test_host_get_falls_back_when_switchboard_parallel_is_invalid(
+    settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SWITCHBOARD_OLLAMA_NUM_PARALLEL", "nope")
+    monkeypatch.setenv("OLLAMA_NUM_PARALLEL", "4")
+    client, directory = _client(settings)
+    directory.create_user("boss", "password1", role="admin")
+    client.post("/auth/login", json={"username": "boss", "password": "password1"})
+    live = client.get("/admin/host").json()["data"]["live"]
+    assert live["ollama_num_parallel"] == 4
+    assert live["slots_match_ollama"] is True
+
+
+def test_host_put_resizes_local_inflight_without_replacing_gate(settings) -> None:
+    client, directory = _client(settings)
+    directory.create_user("boss", "password1", role="admin")
+    client.post("/auth/login", json={"username": "boss", "password": "password1"})
+    gate_before = client.app.state.gate
+    res = client.put(
+        "/admin/host",
+        json={"concurrency": {"local_inflight": 2}},
+    )
+    assert res.status_code == 200
+    assert res.json()["data"]["concurrency"]["local_inflight"] == 2
+    assert client.app.state.gate is gate_before
+    assert client.app.state.gate.local_inflight == 2
+    assert client.app.state.runtime.effective.local_inflight == 2
+
+
 def test_disabled_user_cannot_login(settings) -> None:
     client, directory = _client(settings)
     user, _ = directory.create_user("ghost", "password1", role="user")
@@ -252,10 +398,20 @@ def test_member_metrics_are_scoped_and_ops_see_by_user(settings) -> None:
     client.post("/route", json={"prompt": "hello from bob"})
     mine = client.get("/metrics")
     assert mine.status_code == 200
-    assert mine.json()["data"]["requests"] == 1
+    member_metrics = mine.json()["data"]
+    assert member_metrics["requests"] == 1
+    assert member_metrics["by_user"] == []
+    assert "auto_local" in member_metrics
+    assert "force_cloud" in member_metrics
+    assert "local_latency_p50_ms" in member_metrics
+    assert "auto_no_signals" in member_metrics
+    assert "cloud_billed_usd" in member_metrics
+    assert "kept_local_usd" in member_metrics
+    assert member_metrics["local_billed_usd"] == 0.0
     widened = client.get("/metrics", params={"user_id": "not-bob"})
     assert widened.status_code == 200
     assert widened.json()["data"]["requests"] == 1
+    assert widened.json()["data"]["by_user"] == []
     client.post("/auth/logout")
 
     client.post("/auth/login", json={"username": "boss", "password": "password1"})

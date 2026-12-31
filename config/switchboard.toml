@@ -31,9 +31,15 @@ enabled = true
 requests_per_minute = 30
 
 [concurrency]
-# One local GPU generation at a time; cloud can fan out a little.
-local_inflight = 1
+# This 4 GB host measured four parallel 1.5B chats. Keep local_inflight
+# equal to OLLAMA_NUM_PARALLEL. Admins change both from Host after matching
+# Ollama with scripts/host/set-ollama-parallel.ps1. Allowed range is 1–16.
+local_inflight = 4
 cloud_inflight = 4
+# When every local slot is busy, overflow to cloud immediately so teammates
+# are not queued. Wait seconds is unused.
+auto_overflow_when_busy = true
+auto_overflow_wait_seconds = 8
 
 [audit]
 dir = "data/audit"
@@ -42,22 +48,21 @@ log_prompts = false
 [paths]
 runs = "data/runs"
 checkpoints = "data/checkpoints"
-datasets = "data/datasets"
 modelfile = "models/Modelfile"
 sqlite = "data/app.sqlite"
 
 [timeouts]
-# Local generations with attachments can still run 1–2 minutes on older GPUs.
-ollama_seconds = 180
+# Local Long/document replies can run several minutes on older GPUs.
+ollama_seconds = 360
 cloud_seconds = 45
 status_seconds = 8
-route_deadline_seconds = 240
+route_deadline_seconds = 480
 # If local produces no first token within this budget, stream falls back to cloud.
 local_ttft_seconds = 35
 
 [policy]
 local_first = false
-max_completion_tokens = 128
+max_completion_tokens = 512
 max_local_chars = 1200
 cloud_score_threshold = 4
 history_weight = 1
@@ -71,7 +76,7 @@ cues = [
 
 [profiles.chat]
 system_prompt = "You are Switchboard, a local↔cloud LLM router UI on this host PC — not a telephone switchboard. Complete the user's task clearly. Prefer concrete output. Use markdown when helpful."
-max_completion_tokens = 128
+max_completion_tokens = 512
 temperature = 0.4
 
 [profiles.code]
@@ -87,7 +92,7 @@ temperature = 0.2
 # Local-first context packing / retrieval (Ollama embeddings).
 [context]
 # Align with Ollama num_ctx headroom; packer still caps reply share so docs fit.
-max_input_tokens_local = 2048
+max_input_tokens_local = 4096
 max_input_tokens_cloud = 24000
 recent_turns = 8
 summary_trigger_tokens = 1200
@@ -102,3 +107,13 @@ max_content_chars = 200000
 # Chat attachment size. Admins can override this from Host settings.
 [uploads]
 max_bytes = 524288
+
+# Estimated Usage cost. Cloud defaults match Gemini 3.5 Flash-Lite paid list
+# prices ($0.30 input / $2.50 output per 1M tokens). Local billed stays $0
+# on this host GPU; kept-local reprices local tokens at the cloud rates.
+[pricing]
+currency = "USD"
+cloud_input_per_million = 0.30
+cloud_output_per_million = 2.50
+local_input_per_million = 0.0
+local_output_per_million = 0.0

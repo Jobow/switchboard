@@ -15,7 +15,7 @@ from switchboard.passwords import (
 )
 from switchboard.serve import create_app
 from switchboard.store import ThreadStore
-from switchboard.uploads import UploadError, excerpt_from_upload
+from switchboard.uploads import UploadError, extract_upload
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SWITCHBOARD_TOML = REPO_ROOT / "config" / "switchboard.toml"
@@ -55,11 +55,13 @@ def test_username_rules() -> None:
 
 
 def test_excerpt_rejects_binary_and_keeps_text() -> None:
-    assert excerpt_from_upload("notes.md", b"# hello\n") == "# hello"
+    extracted = extract_upload("notes.md", b"# hello\n")
+    assert extracted.excerpt == "# hello"
+    assert extracted.content == "# hello"
     with pytest.raises(UploadError):
-        excerpt_from_upload("run.exe", b"MZ")
+        extract_upload("run.exe", b"MZ")
     with pytest.raises(UploadError):
-        excerpt_from_upload("big.txt", b"a" * (512 * 1024 + 1))
+        extract_upload("big.txt", b"a" * (512 * 1024 + 1))
 
 
 def test_users_cannot_read_each_others_threads(settings) -> None:

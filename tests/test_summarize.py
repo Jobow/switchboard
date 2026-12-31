@@ -56,3 +56,34 @@ def test_extractive_fallback_is_deterministic() -> None:
         {"role": "assistant", "content": "hi there"},
     ]
     assert "user: hello" in extractive_fallback_summary(messages)
+
+
+def test_extractive_fallback_keeps_latest_assistant_draft() -> None:
+    """A long latest CV draft must survive the summary cap on a long thread."""
+    messages: list[dict] = []
+    for i in range(6):
+        messages.append(
+            {
+                "role": "user",
+                "content": f"earlier question {i} " + ("detail " * 20),
+            }
+        )
+        messages.append(
+            {
+                "role": "assistant",
+                "content": f"FAILED_STUB_MARKER older reply {i} " + ("old " * 40),
+            }
+        )
+    messages.extend(
+        [
+            {"role": "user", "content": "please expand on this cv"},
+            {
+                "role": "assistant",
+                "content": "EXPANDED_CV_MARKER Technical Delivery Manager "
+                + ("role " * 80),
+            },
+        ]
+    )
+    summary = extractive_fallback_summary(messages, max_chars=1200)
+    assert "EXPANDED_CV_MARKER" in summary
+    assert len(summary) <= 1200

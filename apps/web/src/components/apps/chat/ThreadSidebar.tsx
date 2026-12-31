@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import type { ThreadSummary } from "@/components/chat/types";
+import { Skeleton } from "@/components/ui/skeleton";
 import { routeDisplayLabel } from "@/lib/routeChoice";
 import { cn } from "@/lib/utils";
 
@@ -51,11 +52,11 @@ export default function ThreadSidebar({
   }, [threads, query]);
 
   return (
-    <aside className="h-full min-h-0 flex flex-col gap-3 p-3 bg-light-surface/70 dark:bg-dark-surface/50 backdrop-blur-md border-r border-light-outline-variant/70 dark:border-dark-outline-variant/70">
+    <aside className="h-full min-h-0 flex flex-col gap-2 p-2.5 bg-light-surface/70 dark:bg-dark-surface/50 backdrop-blur-md border-r border-light-outline-variant/70 dark:border-dark-outline-variant/70">
       <button
         type="button"
         onClick={onNew}
-        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-brand-navy text-on-brand-navy font-label text-label-md hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-all duration-200"
+        className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-brand-navy text-on-brand-navy font-label text-label-md hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-all duration-200"
       >
         <span className="material-symbols-outlined text-lg" aria-hidden>
           edit_square
@@ -96,9 +97,17 @@ export default function ThreadSidebar({
         aria-label="Conversation history"
       >
         {loading ? (
-          <li className="font-body text-body-sm text-light-on-surface-variant px-2 py-3">
-            Loading…
-          </li>
+          <>
+            <li>
+              <Skeleton className="h-12 w-full" />
+            </li>
+            <li>
+              <Skeleton className="h-12 w-full" />
+            </li>
+            <li>
+              <Skeleton className="h-12 w-full" />
+            </li>
+          </>
         ) : filtered.length === 0 ? (
           <li className="font-body text-body-sm text-light-on-surface-variant px-2 py-3">
             No conversations yet.
@@ -112,7 +121,7 @@ export default function ThreadSidebar({
                   type="button"
                   onClick={() => onSelect(thread.id)}
                   className={cn(
-                    "w-full text-left px-3 py-2.5 rounded-xl flex flex-col gap-0.5 transition-all duration-150 pr-12",
+                    "w-full text-left px-2.5 py-2 rounded-lg flex flex-col gap-0.5 transition-all duration-150 pr-12",
                     active
                       ? "bg-light-primary-soft dark:bg-dark-primary-soft text-light-on-primary-soft dark:text-dark-on-primary-soft"
                       : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container/80 dark:hover:bg-dark-surface-container/80",
@@ -139,7 +148,7 @@ export default function ThreadSidebar({
                     </span>
                   </div>
                 </button>
-                <div className="absolute right-1 top-1.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex gap-0.5">
+                <div className="absolute right-1 top-1.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 flex gap-0.5">
                   <button
                     type="button"
                     className="w-7 h-7 inline-flex items-center justify-center rounded-lg text-light-on-surface-variant hover:bg-light-surface dark:hover:bg-dark-surface"

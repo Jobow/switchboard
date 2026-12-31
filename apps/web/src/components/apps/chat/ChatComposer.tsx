@@ -151,7 +151,7 @@ export default function ChatComposer({
 
   return (
     <div className="px-4 sm:px-6 pb-5 pt-2">
-      <div className="max-w-3xl mx-auto flex flex-col gap-2">
+      <div className="max-w-5xl mx-auto flex flex-col gap-2">
         {documentMode && onDocumentFormat ? (
           <div
             className="flex flex-wrap gap-1.5 px-1"
@@ -231,7 +231,7 @@ export default function ChatComposer({
           onDrop={onDrop}
         >
           <div
-            className={`flex-1 flex flex-col rounded-3xl border px-4 py-3 shadow-[0_10px_40px_-24px_rgba(8,8,64,0.45)] transition-all duration-200 ${
+            className={`flex-1 flex flex-col rounded-3xl border px-4 py-3 shadow-[0_10px_40px_-24px_rgba(44,33,24,0.35)] transition-all duration-200 ${
               dragging
                 ? "border-light-primary dark:border-dark-primary bg-light-primary-soft/50 dark:bg-dark-primary-soft/40 ring-1 ring-light-primary dark:ring-dark-primary"
                 : "border-light-outline-variant/80 dark:border-dark-outline-variant/80 bg-light-surface/90 dark:bg-dark-surface/85 backdrop-blur-md focus-within:border-light-primary dark:focus-within:border-dark-primary focus-within:ring-1 focus-within:ring-light-primary/40"

@@ -16,6 +16,7 @@ export type ContextExplain = {
   summary_included?: boolean;
   docs_included?: number;
   docs_truncated?: number;
+  draft_pinned?: boolean;
   target?: string;
   attachment_ids?: string[];
 };
@@ -26,6 +27,9 @@ export type RouteExplain = {
   threshold?: number;
   reasons?: string[];
   escalation_skipped?: string | null;
+  fallback?: boolean;
+  fallback_reason?: string | null;
+  failed_side?: string | null;
   context?: ContextExplain;
 };
 
@@ -50,7 +54,12 @@ export type MessageMeta = {
   max_completion_tokens?: number;
 };
 
-export type StreamPhase = "routing" | "thinking" | "generating" | "writing";
+export type StreamPhase =
+  | "routing"
+  | "queued"
+  | "thinking"
+  | "generating"
+  | "writing";
 
 export type ChatMessage = {
   id: string;
@@ -114,13 +123,44 @@ export type MetricsPayload = {
   successes: number;
   errors: number;
   error_rate: number;
+  local?: number;
+  cloud?: number;
+  other?: number;
   local_pct: number;
   cloud_pct: number;
   latency_p50_ms: number | null;
   latency_p95_ms: number | null;
+  local_latency_p50_ms?: number | null;
+  local_latency_p95_ms?: number | null;
+  cloud_latency_p50_ms?: number | null;
+  cloud_latency_p95_ms?: number | null;
   by_route: Record<string, number>;
   by_user?: UserUsageRow[];
   prompt_tokens?: number;
   completion_tokens?: number;
+  local_prompt_tokens?: number;
+  local_completion_tokens?: number;
+  cloud_prompt_tokens?: number;
+  cloud_completion_tokens?: number;
+  auto_local?: number;
+  auto_cloud?: number;
+  forced_cloud?: number;
+  force_cloud?: number;
+  fallback_error?: number;
+  fallback_ttft?: number;
+  cloud_skipped?: number;
+  auto_score_under?: number;
+  auto_score_hit?: number;
+  auto_no_signals?: number;
+  by_reason?: Record<string, number>;
+  pricing_currency?: string;
+  cloud_input_per_million?: number;
+  cloud_output_per_million?: number;
+  local_input_per_million?: number;
+  local_output_per_million?: number;
+  local_billed_usd?: number;
+  cloud_billed_usd?: number;
+  kept_local_usd?: number;
+  cost_estimated?: boolean;
   scope?: string;
 };

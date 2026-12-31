@@ -1,5 +1,5 @@
 FROM qwen2.5:1.5b
 PARAMETER temperature 0.3
-PARAMETER num_predict 128
-PARAMETER num_ctx 1024
+PARAMETER num_predict 512
+PARAMETER num_ctx 4096
 SYSTEM """Complete the user's task in one clear answer. Prefer concrete output over clarifying questions. Stay concise."""

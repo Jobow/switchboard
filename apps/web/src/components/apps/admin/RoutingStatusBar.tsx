@@ -1,6 +1,10 @@
 "use client";
 
-import { Badge } from "@/components/ui/badge";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 
 type StatusLike = {
   ollama?: { up?: boolean };
@@ -8,10 +12,35 @@ type StatusLike = {
   cloud?: { up?: boolean; configured?: boolean };
 } | null;
 
-function runtimeBadge(up: boolean | undefined) {
-  return up
-    ? { label: "Up", variant: "lightSuccess" as const }
-    : { label: "Down", variant: "lightWarning" as const };
+function RuntimeCard({
+  label,
+  value,
+  status,
+  tone,
+}: {
+  label: string;
+  value: string;
+  status: string;
+  tone: "ok" | "warn";
+}) {
+  return (
+    <div className="min-w-0 rounded-2xl border border-light-outline-variant/60 dark:border-dark-outline-variant/60 bg-light-surface/90 dark:bg-dark-surface/70 px-3.5 py-3">
+      <p className="font-label text-label-sm uppercase tracking-wide text-light-on-surface-variant dark:text-dark-on-surface-variant">
+        {label}
+      </p>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <p className="mt-1 font-code text-code-sm truncate text-light-on-surface dark:text-dark-on-surface">
+            {value}
+          </p>
+        </TooltipTrigger>
+        <TooltipContent>{value}</TooltipContent>
+      </Tooltip>
+      <p className={`mt-1 font-label text-label-sm ${tone === "ok" ? "text-success" : "text-warning"}`}>
+        {status}
+      </p>
+    </div>
+  );
 }
 
 export default function RoutingStatusBar({
@@ -29,35 +58,32 @@ export default function RoutingStatusBar({
   cloudModel: string;
   status: StatusLike;
 }) {
-  const cloudBadge = !status?.cloud?.configured
-    ? { label: "Not set", variant: "lightWarning" as const }
+  const cloudStatus = !status?.cloud?.configured
+    ? "Not set"
     : status.cloud.up
-      ? { label: "Up", variant: "lightSuccess" as const }
-      : { label: "Down", variant: "lightError" as const };
-  const ollamaBadge = runtimeBadge(status?.ollama?.up);
-  const unslothBadge = runtimeBadge(status?.unsloth?.up);
+      ? "Up"
+      : "Down";
 
   return (
-    <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-border/70 bg-background px-3 py-2">
-      <Badge variant="lightSecondary">Auto default · {localName}</Badge>
-      <Badge variant={localFirst ? "lightSuccess" : "lightSecondary"}>
-        Local first {localFirst ? "on" : "off"}
-      </Badge>
-      <span className="hidden h-4 w-px bg-border sm:block" aria-hidden />
-      <span className="truncate font-mono text-xs text-dark dark:text-white">
-        Ollama · {localModel}
-      </span>
-      <Badge variant={ollamaBadge.variant}>{ollamaBadge.label}</Badge>
-      <span className="hidden h-4 w-px bg-border sm:block" aria-hidden />
-      <span className="truncate font-mono text-xs text-dark dark:text-white">
-        Unsloth · {unslothModel || "—"}
-      </span>
-      <Badge variant={unslothBadge.variant}>{unslothBadge.label}</Badge>
-      <span className="hidden h-4 w-px bg-border sm:block" aria-hidden />
-      <span className="truncate font-mono text-xs text-dark dark:text-white">
-        Cloud · {cloudModel}
-      </span>
-      <Badge variant={cloudBadge.variant}>{cloudBadge.label}</Badge>
+    <div className="grid gap-3 sm:grid-cols-3">
+      <RuntimeCard
+        label="Auto default"
+        value={`${localName} · ${localName === "Unsloth" ? unslothModel || "—" : localModel}`}
+        status={`Local first ${localFirst ? "on" : "off"}`}
+        tone={localFirst ? "ok" : "warn"}
+      />
+      <RuntimeCard
+        label="Local runtimes"
+        value={`Ollama ${localModel} · Unsloth ${unslothModel || "—"}`}
+        status={`Ollama ${status?.ollama?.up ? "up" : "down"} · Unsloth ${status?.unsloth?.up ? "up" : "down"}`}
+        tone={status?.ollama?.up || status?.unsloth?.up ? "ok" : "warn"}
+      />
+      <RuntimeCard
+        label="Cloud"
+        value={cloudModel}
+        status={cloudStatus}
+        tone={cloudStatus === "Up" ? "ok" : "warn"}
+      />
     </div>
   );
 }

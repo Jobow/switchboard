@@ -1,4 +1,4 @@
-"""Human-readable route reply shared by CLI and HTTP consumers."""
+"""Human-readable route reply for CLI output."""
 
 from __future__ import annotations
 

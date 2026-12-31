@@ -256,7 +256,7 @@ class MariaDirectory:
             )
             cur.execute(
                 "INSERT INTO user_settings (user_id, route, profile, temperature, max_completion_tokens) "
-                "VALUES (%s, 'auto', 'chat', 0.4, 128)",
+                "VALUES (%s, 'auto', 'chat', 0.4, 512)",
                 (user_id,),
             )
         token = self._open_session(user_id) if open_session else None
@@ -540,7 +540,13 @@ class MariaDirectory:
                 ),
             )
             if cur.rowcount == 0:
-                raise CredentialError("unknown user")
+                # MariaDB reports changed rows, so an identical save is rowcount 0.
+                cur.execute(
+                    "SELECT 1 FROM user_settings WHERE user_id=%s",
+                    (user_id,),
+                )
+                if cur.fetchone() is None:
+                    raise CredentialError("unknown user")
         return settings
 
     def list_threads(self, user_id: str) -> list[ThreadRow]:

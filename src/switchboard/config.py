@@ -14,6 +14,7 @@ from switchboard.auth import load_api_tokens
 ALLOWED_BACKENDS = frozenset({"ollama", "unsloth"})
 CLOUD_KEY_ENV = "SWITCHBOARD_CLOUD_API_KEY"
 ALLOWED_PROFILES = frozenset({"chat", "code", "concise"})
+MAX_INFLIGHT = 16
 
 
 class ConfigError(ValueError):
@@ -32,7 +33,7 @@ class ProfileConfig:
 class ContextConfig:
     """Budgets and retrieval knobs for production context packing."""
 
-    max_input_tokens_local: int = 2048
+    max_input_tokens_local: int = 4096
     max_input_tokens_cloud: int = 24000
     recent_turns: int = 12
     summary_trigger_tokens: int = 1200
@@ -62,7 +63,6 @@ class SwitchboardConfig:
     router_port: int
     runs_dir: str
     checkpoints_dir: str
-    datasets_dir: str
     modelfile: str
     sqlite_path: str
     max_local_chars: int
@@ -86,6 +86,13 @@ class SwitchboardConfig:
     profiles: dict[str, ProfileConfig]
     context: ContextConfig = field(default_factory=ContextConfig)
     max_upload_bytes: int = 512 * 1024
+    pricing_currency: str = "USD"
+    cloud_input_per_million: float = 0.30
+    cloud_output_per_million: float = 2.50
+    local_input_per_million: float = 0.0
+    local_output_per_million: float = 0.0
+    auto_overflow_when_busy: bool = True
+    auto_overflow_wait_seconds: int = 8
 
     @property
     def cloud_configured(self) -> bool:
@@ -138,6 +145,15 @@ def _optional_positive_int(table: dict, key: str, section: str, default: int) ->
     return value
 
 
+def _optional_inflight(table: dict, key: str, section: str, default: int) -> int:
+    value = _optional_positive_int(table, key, section, default)
+    if value > MAX_INFLIGHT:
+        raise ConfigError(
+            f"[{section}].{key} must be between 1 and {MAX_INFLIGHT}"
+        )
+    return value
+
+
 def _optional_nonneg_int(table: dict, key: str, section: str, default: int) -> int:
     if key not in table:
         return default
@@ -145,6 +161,15 @@ def _optional_nonneg_int(table: dict, key: str, section: str, default: int) -> i
     if not isinstance(value, int) or value < 0:
         raise ConfigError(f"[{section}].{key} must be a non-negative integer")
     return value
+
+
+def _optional_nonneg_float(table: dict, key: str, section: str, default: float) -> float:
+    if key not in table:
+        return default
+    value = table.get(key)
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+        raise ConfigError(f"[{section}].{key} must be a non-negative number")
+    return float(value)
 
 
 def _load_profiles(data: dict) -> dict[str, ProfileConfig]:
@@ -156,7 +181,7 @@ def _load_profiles(data: dict) -> dict[str, ProfileConfig]:
                 system_prompt=(
                     "Complete the user's task clearly. Prefer concrete output."
                 ),
-                max_completion_tokens=128,
+                max_completion_tokens=512,
                 temperature=0.4,
             ),
             "code": ProfileConfig(
@@ -187,7 +212,7 @@ def _load_profiles(data: dict) -> dict[str, ProfileConfig]:
             name=name,
             system_prompt=_require_str(table, "system_prompt", f"profiles.{name}"),
             max_completion_tokens=_optional_positive_int(
-                table, "max_completion_tokens", f"profiles.{name}", 128
+                table, "max_completion_tokens", f"profiles.{name}", 512
             ),
             temperature=float(temp),
         )
@@ -232,6 +257,9 @@ def load_config(path: Path | str | None = None) -> SwitchboardConfig:
     )
     uploads_table = (
         data.get("uploads") if isinstance(data.get("uploads"), dict) else {}
+    )
+    pricing_table = (
+        data.get("pricing") if isinstance(data.get("pricing"), dict) else {}
     )
 
     cues = policy.get("cues")
@@ -281,21 +309,20 @@ def load_config(path: Path | str | None = None) -> SwitchboardConfig:
         router_port=port,
         runs_dir=_require_str(paths, "runs", "paths"),
         checkpoints_dir=_require_str(paths, "checkpoints", "paths"),
-        datasets_dir=_require_str(paths, "datasets", "paths"),
         modelfile=_require_str(paths, "modelfile", "paths"),
         sqlite_path=_optional_str(paths, "sqlite", "paths", "data/app.sqlite"),
         max_local_chars=max_local_chars,
         cues=tuple(cues),
         local_first=_optional_bool(policy, "local_first", "policy", False),
         max_completion_tokens=_optional_positive_int(
-            policy, "max_completion_tokens", "policy", 128
+            policy, "max_completion_tokens", "policy", 512
         ),
         cloud_score_threshold=_optional_positive_int(
             policy, "cloud_score_threshold", "policy", 4
         ),
         history_weight=_optional_nonneg_int(policy, "history_weight", "policy", 1),
         ollama_timeout_s=_optional_positive_int(
-            timeouts, "ollama_seconds", "timeouts", 180
+            timeouts, "ollama_seconds", "timeouts", 360
         ),
         cloud_timeout_s=_optional_positive_int(
             timeouts, "cloud_seconds", "timeouts", 45
@@ -304,7 +331,7 @@ def load_config(path: Path | str | None = None) -> SwitchboardConfig:
             timeouts, "status_seconds", "timeouts", 8
         ),
         route_deadline_s=_optional_positive_int(
-            timeouts, "route_deadline_seconds", "timeouts", 240
+            timeouts, "route_deadline_seconds", "timeouts", 480
         ),
         local_ttft_s=_optional_positive_int(
             timeouts, "local_ttft_seconds", "timeouts", 35
@@ -314,18 +341,24 @@ def load_config(path: Path | str | None = None) -> SwitchboardConfig:
         rate_limit_per_minute=_optional_positive_int(
             rate, "requests_per_minute", "rate_limit", 30
         ),
-        local_inflight=_optional_positive_int(
-            concurrency, "local_inflight", "concurrency", 1
+        local_inflight=_optional_inflight(
+            concurrency, "local_inflight", "concurrency", 4
         ),
-        cloud_inflight=_optional_positive_int(
+        cloud_inflight=_optional_inflight(
             concurrency, "cloud_inflight", "concurrency", 4
+        ),
+        auto_overflow_when_busy=_optional_bool(
+            concurrency, "auto_overflow_when_busy", "concurrency", True
+        ),
+        auto_overflow_wait_seconds=_optional_positive_int(
+            concurrency, "auto_overflow_wait_seconds", "concurrency", 8
         ),
         audit_dir=_optional_str(audit, "dir", "audit", "data/audit"),
         audit_log_prompts=_optional_bool(audit, "log_prompts", "audit", False),
         profiles=_load_profiles(data),
         context=ContextConfig(
             max_input_tokens_local=_optional_positive_int(
-                context_table, "max_input_tokens_local", "context", 2048
+                context_table, "max_input_tokens_local", "context", 4096
             ),
             max_input_tokens_cloud=_optional_positive_int(
                 context_table, "max_input_tokens_cloud", "context", 24000
@@ -359,6 +392,19 @@ def load_config(path: Path | str | None = None) -> SwitchboardConfig:
             ),
         ),
         max_upload_bytes=_load_max_upload_bytes(uploads_table),
+        pricing_currency=_optional_str(pricing_table, "currency", "pricing", "USD"),
+        cloud_input_per_million=_optional_nonneg_float(
+            pricing_table, "cloud_input_per_million", "pricing", 0.30
+        ),
+        cloud_output_per_million=_optional_nonneg_float(
+            pricing_table, "cloud_output_per_million", "pricing", 2.50
+        ),
+        local_input_per_million=_optional_nonneg_float(
+            pricing_table, "local_input_per_million", "pricing", 0.0
+        ),
+        local_output_per_million=_optional_nonneg_float(
+            pricing_table, "local_output_per_million", "pricing", 0.0
+        ),
     )
 
 

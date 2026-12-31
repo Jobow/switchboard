@@ -12,13 +12,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useColorTheme } from "@/components/theme-provider";
 import { getColorThemeMeta, type ColorThemeId } from "@/lib/colorThemes";
+import { nextRadioIndex } from "@/lib/radioGroupNav";
 import { cn } from "@/lib/utils";
 
 type ColorThemePickerProps = {
   /**
    * "rail": compact button matching the Workspace AppRail
-   * "icon": icon button matching AdminHeader / AuthScreen
-   * "inline": embedded swatch grid for dialogs (e.g. SettingsDialog)
+   * "icon": icon button matching AuthScreen
+   * "inline": embedded swatch grid for the profile page
    */
   variant?: "rail" | "icon" | "inline";
   align?: "start" | "center" | "end";
@@ -48,7 +49,7 @@ function ModeButtons() {
             onClick={() => setTheme(m.id)}
             aria-pressed={active}
             className={cn(
-              "inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+              "inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition-[background-color,color,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
               active
                 ? "bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface shadow-2xs"
                 : "text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface",
@@ -69,12 +70,38 @@ function SwatchGrid({
   onSelect?: (id: ColorThemeId) => void;
 }) {
   const { colorTheme, setColorTheme, themes } = useColorTheme();
+  const groupRef = React.useRef<HTMLDivElement>(null);
+
+  function selectTheme(id: ColorThemeId) {
+    setColorTheme(id);
+    onSelect?.(id);
+  }
+
+  function onGroupKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    const current = Math.max(
+      0,
+      themes.findIndex((theme) => theme.id === colorTheme),
+    );
+    const next = nextRadioIndex(current, event.key, themes.length);
+    if (next === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const theme = themes[next];
+    if (!theme) return;
+    selectTheme(theme.id);
+    const buttons = groupRef.current?.querySelectorAll<HTMLButtonElement>(
+      '[role="radio"]',
+    );
+    buttons?.[next]?.focus();
+  }
 
   return (
     <div
-      className="grid grid-cols-2 gap-1.5"
+      ref={groupRef}
+      className="grid grid-cols-1 gap-1.5 min-[420px]:grid-cols-2"
       role="radiogroup"
       aria-label="Color theme"
+      onKeyDown={onGroupKeyDown}
     >
       {themes.map((t) => {
         const active = colorTheme === t.id;
@@ -84,12 +111,10 @@ function SwatchGrid({
             type="button"
             role="radio"
             aria-checked={active}
-            onClick={() => {
-              setColorTheme(t.id);
-              onSelect?.(t.id);
-            }}
+            tabIndex={active ? 0 : -1}
+            onClick={() => selectTheme(t.id)}
             className={cn(
-              "flex items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+              "flex min-h-10 items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-[background-color,border-color,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
               active
                 ? "border-light-primary dark:border-dark-primary bg-light-primary-soft/60 dark:bg-dark-primary-soft/50 text-light-on-surface dark:text-dark-on-surface shadow-2xs"
                 : "border-light-outline-variant/60 dark:border-dark-outline-variant/60 bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low",
@@ -152,7 +177,7 @@ export default function ColorThemePicker({
             type="button"
             aria-label={`Color theme: ${activeMeta.name}`}
             title={`Theme · ${activeMeta.name}`}
-            className="group relative flex flex-col items-center justify-center gap-1 w-14 h-14 rounded-2xl text-white/70 hover:text-white hover:bg-white/10 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+            className="group relative flex flex-col items-center justify-center gap-1 w-14 h-12 rounded-2xl text-white/70 hover:text-white hover:bg-white/10 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
           >
             <span
               className="relative inline-flex h-[22px] w-[22px] items-center justify-center rounded-full ring-2 ring-white/35 overflow-hidden"

@@ -30,6 +30,14 @@ def append_audit(
     secrets: tuple[str, ...] = (),
     user_id: str = "",
     username: str = "",
+    requested_route: str = "",
+    score: int | None = None,
+    threshold: int | None = None,
+    reasons: list[str] | tuple[str, ...] | None = None,
+    fallback: bool | None = None,
+    fallback_reason: str | None = None,
+    force_cloud: bool | None = None,
+    escalation_skipped: str | None = None,
 ) -> Path:
     row: dict = {
         "logged_at": datetime.now(timezone.utc).isoformat(),
@@ -53,6 +61,22 @@ def append_audit(
         row["error"] = redact_secrets(error, *secrets)
     if log_prompts and prompt is not None:
         row["prompt"] = redact_secrets(prompt, *secrets)
+    if requested_route:
+        row["requested_route"] = requested_route
+    if score is not None:
+        row["score"] = int(score)
+    if threshold is not None:
+        row["threshold"] = int(threshold)
+    if reasons is not None:
+        row["reasons"] = [str(item) for item in reasons]
+    if fallback is not None:
+        row["fallback"] = bool(fallback)
+    if fallback_reason:
+        row["fallback_reason"] = fallback_reason
+    if force_cloud is not None:
+        row["force_cloud"] = bool(force_cloud)
+    if escalation_skipped:
+        row["escalation_skipped"] = escalation_skipped
 
     audit_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d")

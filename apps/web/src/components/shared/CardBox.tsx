@@ -1,6 +1,6 @@
 "use client";
 
-import { Card } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
 
 interface CardBoxProps {
   children: React.ReactNode;
@@ -8,5 +8,14 @@ interface CardBoxProps {
 }
 
 export default function CardBox({ children, className }: CardBoxProps) {
-  return <Card className={`card bg-background ${className ?? ""}`}>{children}</Card>;
+  return (
+    <div
+      className={cn(
+        "w-full min-w-0 rounded-2xl border border-light-outline-variant/60 dark:border-dark-outline-variant/60 bg-light-surface/90 dark:bg-dark-surface/70 p-4 text-light-on-surface dark:text-dark-on-surface",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
 }

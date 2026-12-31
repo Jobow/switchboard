@@ -41,13 +41,13 @@ export const ROUTE_OPTIONS: {
     value: "ollama",
     label: "Local · Ollama",
     icon: "dns",
-    hint: "Force the Ollama runtime. Nothing leaves this host.",
+    hint: "Force the Ollama runtime. Uses this host until local slots are full, then may overflow to cloud.",
   },
   {
     value: "unsloth",
     label: "Local · Unsloth",
     icon: "memory",
-    hint: "Force the Unsloth runtime. Nothing leaves this host.",
+    hint: "Force the Unsloth runtime. Uses this host until local slots are full, then may overflow to cloud.",
   },
   {
     value: "cloud",
@@ -135,7 +135,7 @@ export default function RoutingControls({
             },
             {
               title: "Local",
-              hint: "Stays on this host.",
+              hint: "Uses this host until local slots are full, then may overflow to cloud.",
               routes: ["ollama", "unsloth"] as RouteChoice[],
             },
             {

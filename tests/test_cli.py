@@ -143,7 +143,10 @@ def test_once_down_server_names_start_command(
     assert code == 1
     err = captured.err + captured.out
     assert "ollama" in err.lower()
-    assert "scripts\\check-ollama.ps1" in err or "scripts/check-ollama.ps1" in err
+    assert (
+        "scripts\\host\\check-ollama.ps1" in err
+        or "scripts/host/check-ollama.ps1" in err
+    )
 
 
 def test_batch_routes_each_jsonl_prompt(
@@ -190,7 +193,8 @@ def test_models_register_posts_modelfile(config, capsys: pytest.CaptureFixture[s
     assert code == 0
     assert seen["body"]["model"] == "qwen2.5:1.5b-hybrid"
     assert seen["body"]["from"] == "qwen2.5:1.5b"
-    assert seen["body"]["parameters"]["num_ctx"] == 1024
+    assert seen["body"]["parameters"]["num_ctx"] == 4096
+    assert seen["body"]["parameters"]["num_predict"] == 512
     assert "concrete output" in seen["body"]["system"]
     assert "registered qwen2.5:1.5b-hybrid" in captured.out
 
@@ -264,6 +268,55 @@ def test_serve_route_stream_emits_sse(config) -> None:
     text = response.text
     assert "data: " in text
     assert '"type": "token"' in text or '"type":"token"' in text
+    assert '"type": "done"' in text or '"type":"done"' in text
+
+
+def test_stream_emits_queued_heartbeats_while_local_slot_busy(
+    config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    import time
+
+    monkeypatch.setenv("SWITCHBOARD_API_TOKENS", "test-token-alpha")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = (
+            json.dumps(
+                {
+                    "model": "qwen2.5:3b",
+                    "message": {"role": "assistant", "content": "ok"},
+                    "done": True,
+                    "prompt_eval_count": 1,
+                    "eval_count": 1,
+                }
+            )
+            + "\n"
+        )
+        return httpx.Response(200, content=body.encode("utf-8"))
+
+    app = create_app(config=config, http_client=_client(handler))
+    held = 0
+    while app.state.gate.try_acquire("ollama"):
+        held += 1
+    assert held == config.local_inflight
+    collected: list[str] = []
+
+    def run() -> None:
+        response = TestClient(app).post(
+            "/route/stream",
+            json={"messages": [{"role": "user", "content": "hi"}], "route": "ollama"},
+            headers=AUTH_HEADERS,
+        )
+        collected.append(response.text)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    time.sleep(0.3)
+    for _ in range(held):
+        app.state.gate.release("ollama")
+    thread.join(timeout=5.0)
+    text = collected[0]
+    assert '"phase": "queued"' in text or '"phase":"queued"' in text
     assert '"type": "done"' in text or '"type":"done"' in text
 
 

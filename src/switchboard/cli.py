@@ -1,4 +1,4 @@
-"""Command line for the host-only hybrid router."""
+"""Command line for the host-only Switchboard router."""
 
 from __future__ import annotations
 

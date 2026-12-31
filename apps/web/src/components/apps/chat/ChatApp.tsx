@@ -5,20 +5,26 @@ import ResponseCard from "@/components/shared/ResponseCard";
 import BrandMark from "@/components/shared/BrandMark";
 import { apiFetch, profileLabel, routeLabel } from "@/lib/api";
 import { localDownMessage, selectedLocalDown } from "@/lib/routeChoice";
+import { applyReplyLength } from "@/lib/routingPresets";
 import {
-  applyReplyLength,
-  nextReplyLength,
-  replyLengthFromTokens,
-} from "@/lib/routingPresets";
+  continueReplyPrompt,
+  longerReplyPlan,
+  replyTail,
+} from "@/lib/replyLength";
 import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
 import type { ChatMessage } from "@/components/chat/types";
 import { resolveAttachMaxBytes } from "@/lib/attachments";
 import {
   applyDocumentPrompts,
+  DOCUMENT_FORMATS,
+  documentFormatForIntent,
   documentFormatLabel,
+  documentIntent,
+  shouldTreatAsDocumentTurn,
   documentMaxTokens,
   documentRequestText,
+  looksLikeFileRefusal,
   parseDocumentFormat,
   triggerDocumentDownload,
   type DocumentFormatId,
@@ -30,6 +36,29 @@ import ThreadSidebar from "./ThreadSidebar";
 import ChatComposer from "./ChatComposer";
 import ContextPanel from "./ContextPanel";
 import ModelParametersPanel from "./ModelParametersPanel";
+import ConfirmDialog from "@/components/shared/ConfirmDialog";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 
 const STARTERS = [
   {
@@ -60,6 +89,7 @@ export default function ChatApp() {
     status,
     saveRouting,
   } = useApp();
+  const cloudUp = Boolean(status?.cloud.up);
   const { showToast } = useToast();
   const [draft, setDraft] = useState("");
   const [renameId, setRenameId] = useState<string | null>(null);
@@ -69,6 +99,7 @@ export default function ChatApp() {
   const [contextPanelOpen, setContextPanelOpen] = useState(false);
   const [documentMode, setDocumentMode] = useState(false);
   const [documentFormat, setDocumentFormat] = useState<DocumentFormatId>("md");
+  const [narrowPanels, setNarrowPanels] = useState(false);
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const waitStartedAt = useRef<number | null>(null);
@@ -121,6 +152,7 @@ export default function ChatApp() {
     token,
     onStop: () => stopRef.current(),
   });
+
   const { waiting, stop, streamAssistant } = useChatStream({
     routing,
     setMessages,
@@ -145,6 +177,14 @@ export default function ChatApp() {
     onToast: showToast,
     maxBytes: resolveAttachMaxBytes(status),
   });
+
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 1279px)");
+    const sync = () => setNarrowPanels(media.matches);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({
@@ -201,7 +241,11 @@ export default function ChatApp() {
         const title = clean.split("\n")[0]?.trim().slice(0, 80);
         if (title) void renameThread(threadId, title);
       }
-      const asDocument = documentMode;
+      const asDocument = shouldTreatAsDocumentTurn(clean, documentMode);
+      const inferredDocument = asDocument && documentIntent(clean);
+      const turnFormat = inferredDocument
+        ? documentFormatForIntent(clean, documentFormat)
+        : documentFormat;
       const displayContent = asDocument
         ? documentRequestText(clean, attachments.length > 0)
         : clean ||
@@ -224,7 +268,7 @@ export default function ChatApp() {
                   }
                 : {}),
               ...(asDocument
-                ? { document: true, document_format: documentFormat }
+                ? { document: true, document_format: turnFormat }
                 : {}),
             }
           : undefined;
@@ -251,7 +295,7 @@ export default function ChatApp() {
           streaming: true,
           startedAt: Date.now(),
           meta: asDocument
-            ? { document: true, document_format: documentFormat }
+            ? { document: true, document_format: turnFormat }
             : undefined,
         },
       ]);
@@ -267,6 +311,7 @@ export default function ChatApp() {
           ? { max_completion_tokens: documentMaxTokens(routing.max_completion_tokens) }
           : undefined,
       );
+      setDocumentMode(false);
     },
     [
       waiting,
@@ -353,32 +398,160 @@ export default function ChatApp() {
     [stop, regenerate],
   );
 
+  const retryAsDocument = useCallback(
+    async (assistantId: string) => {
+      if (waiting || !token || !activeThreadId) return;
+      const index = messages.findIndex((item) => item.id === assistantId);
+      if (index < 1) return;
+      let cut = index - 1;
+      while (cut >= 0 && messages[cut].role !== "user") cut -= 1;
+      if (cut < 0) return;
+      const userTurn = messages[cut];
+      const format = documentFormatForIntent(
+        userTurn.content,
+        parseDocumentFormat(userTurn.meta?.document_format || documentFormat),
+      );
+      const markedUser: ChatMessage = {
+        ...userTurn,
+        meta: {
+          ...userTurn.meta,
+          document: true,
+          document_format: format,
+        },
+      };
+      const trimmed = [...messages.slice(0, cut), markedUser];
+      const newAssistantId = newId();
+      setMessages([
+        ...trimmed,
+        {
+          id: newAssistantId,
+          role: "assistant",
+          content: "",
+          thinking: "",
+          phase: "routing",
+          streaming: true,
+          startedAt: Date.now(),
+          meta: { document: true, document_format: format },
+        },
+      ]);
+      persistMessages(activeThreadId, trimmed);
+      await streamAssistant(
+        applyDocumentPrompts(trimmed),
+        newAssistantId,
+        activeThreadId,
+        undefined,
+        {
+          max_completion_tokens: documentMaxTokens(
+            routing.max_completion_tokens,
+          ),
+        },
+      );
+    },
+    [
+      waiting,
+      token,
+      activeThreadId,
+      messages,
+      documentFormat,
+      setMessages,
+      persistMessages,
+      streamAssistant,
+      routing.max_completion_tokens,
+    ],
+  );
+
+  const continueLonger = useCallback(
+    async (assistantId: string, tokens: number) => {
+      if (waiting || !token || !activeThreadId) return;
+      const index = messages.findIndex((item) => item.id === assistantId);
+      if (index < 1) return;
+      const assistant = messages[index];
+      const prefix = assistant.content;
+      if (!prefix.trim()) return;
+      let cut = index - 1;
+      while (cut >= 0 && messages[cut].role !== "user") cut -= 1;
+      if (cut < 0) return;
+      const documentTurn = Boolean(messages[cut]?.meta?.document);
+      const history = [
+        ...applyDocumentPrompts(messages.slice(0, index + 1)),
+        {
+          id: newId(),
+          role: "user" as const,
+          content: continueReplyPrompt(replyTail(prefix), documentTurn),
+        },
+      ];
+      setMessages((prev) =>
+        prev.map((item) =>
+          item.id === assistantId
+            ? {
+                ...item,
+                streaming: true,
+                phase: "routing",
+                error: undefined,
+                startedAt: Date.now(),
+              }
+            : item,
+        ),
+      );
+      await streamAssistant(
+        history,
+        assistantId,
+        activeThreadId,
+        cloudUp ? "cloud" : undefined,
+        { max_completion_tokens: cloudUp ? Math.max(tokens, 2048) : tokens },
+        prefix,
+      );
+    },
+    [
+      waiting,
+      token,
+      activeThreadId,
+      messages,
+      setMessages,
+      streamAssistant,
+      cloudUp,
+    ],
+  );
+
   const makeLonger = useCallback(
     async (assistantId: string) => {
       if (waiting) return;
       const message = messages.find((item) => item.id === assistantId);
-      const current = replyLengthFromTokens(
-        message?.meta?.max_completion_tokens ?? routing.max_completion_tokens,
+      const currentCap =
+        message?.meta?.max_completion_tokens ?? routing.max_completion_tokens;
+      const plan = longerReplyPlan(currentCap);
+      if (plan.action === "continue") {
+        showToast(
+          cloudUp
+            ? "Continuing the reply on cloud."
+            : "Continuing the reply from where it stopped.",
+        );
+        try {
+          await continueLonger(assistantId, plan.tokens);
+        } catch (err: unknown) {
+          showToast(
+            err instanceof Error
+              ? err.message
+              : "Could not continue the longer reply.",
+          );
+        }
+        return;
+      }
+      const next = applyReplyLength(
+        routing,
+        plan.tokens <= 512 ? "medium" : "long",
       );
-      const nextLength = nextReplyLength(current);
-      const next = applyReplyLength(routing, nextLength);
       const saved = await saveRouting(next);
       if (!saved.ok) {
         showToast(saved.message || "Could not raise reply length.");
         return;
       }
       showToast(
-        `Reply length set to ${
-          nextLength === "long"
-            ? "Long"
-            : nextLength === "medium"
-              ? "Medium"
-              : "Short"
-        }.`,
+        `Reply length set to ${plan.tokens <= 512 ? "Medium" : "Long"}.`,
       );
       try {
         await regenerate(assistantId, undefined, {
-          max_completion_tokens: next.max_completion_tokens,
+          max_completion_tokens: plan.tokens,
         });
       } catch (err: unknown) {
         showToast(
@@ -386,7 +559,16 @@ export default function ChatApp() {
         );
       }
     },
-    [waiting, messages, routing, saveRouting, showToast, regenerate],
+    [
+      waiting,
+      messages,
+      routing,
+      saveRouting,
+      showToast,
+      regenerate,
+      continueLonger,
+      cloudUp,
+    ],
   );
 
   useEffect(() => {
@@ -417,7 +599,6 @@ export default function ChatApp() {
   const currentRouteLabel = `${routeLabel(routing.route)} · ${profileLabel(routing.profile)}`;
 
   const localDown = selectedLocalDown(status, routing.route);
-  const cloudUp = Boolean(status?.cloud.up);
   const streamingLocal = messages.some(
     (m) =>
       m.streaming &&
@@ -433,6 +614,7 @@ export default function ChatApp() {
     onNew: () => void startNewChat(),
     onSelect: (id: string) => {
       setDocumentMode(false);
+      setMobileOpen(false);
       void loadThread(id);
     },
     onRename: (id: string) => {
@@ -446,7 +628,7 @@ export default function ChatApp() {
   return (
     <>
       <section className="flex-1 min-h-0 flex overflow-hidden relative">
-        <div className="hidden md:flex w-[17.5rem] shrink-0 min-h-0">
+        <div className="hidden md:flex w-[15.5rem] shrink-0 min-h-0">
           <div className="w-full min-h-0 overflow-hidden">
             <ThreadSidebar {...threadProps} />
           </div>
@@ -473,49 +655,57 @@ export default function ChatApp() {
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setParamsPanelOpen(false);
-                  setRoutingOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-light-surface/80 dark:bg-dark-surface/80 border border-light-outline-variant/70 dark:border-dark-outline-variant/70 text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors"
-                title="Change routing"
-                aria-haspopup="dialog"
-                aria-label={`Change routing, currently ${routeLabel(routing.route)} · ${profileLabel(routing.profile)}`}
-              >
-                <span className="material-symbols-outlined text-sm" aria-hidden>
-                  alt_route
-                </span>
-                <span className="hidden sm:inline">
-                  {routeLabel(routing.route)} · {profileLabel(routing.profile)}
-                </span>
-              </button>
-              <button
-                type="button"
-                title="Copy thread as Markdown"
-                aria-label="Copy thread as Markdown"
-                disabled={messages.length === 0}
-                className="inline-flex items-center justify-center w-9 h-9 rounded-xl text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface/80 dark:hover:bg-dark-surface/80 disabled:opacity-40"
-                onClick={async () => {
-                  const md = messages
-                    .map(
-                      (m) =>
-                        `## ${m.role === "user" ? "You" : "Switchboard"}\n\n${m.content}`,
-                    )
-                    .join("\n\n");
-                  try {
-                    await navigator.clipboard.writeText(md || "");
-                    showToast("Thread copied as Markdown");
-                  } catch {
-                    showToast("Copy failed");
-                  }
-                }}
-              >
-                <span className="material-symbols-outlined text-lg">
-                  content_copy
-                </span>
-              </button>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setParamsPanelOpen(false);
+                      setRoutingOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-light-surface/80 dark:bg-dark-surface/80 border border-light-outline-variant/70 dark:border-dark-outline-variant/70 text-light-on-surface dark:text-dark-on-surface font-label text-label-md hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors"
+                    aria-haspopup="dialog"
+                    aria-label={`Change routing, currently ${routeLabel(routing.route)} · ${profileLabel(routing.profile)}`}
+                  >
+                    <span className="material-symbols-outlined text-sm" aria-hidden>
+                      alt_route
+                    </span>
+                    <span className="hidden sm:inline">
+                      {routeLabel(routing.route)} · {profileLabel(routing.profile)}
+                    </span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>Change routing</TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="Copy thread as Markdown"
+                    disabled={messages.length === 0}
+                    className="inline-flex items-center justify-center w-9 h-9 rounded-xl text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface/80 dark:hover:bg-dark-surface/80 disabled:opacity-40"
+                    onClick={async () => {
+                      const md = messages
+                        .map(
+                          (m) =>
+                            `## ${m.role === "user" ? "You" : "Switchboard"}\n\n${m.content}`,
+                        )
+                        .join("\n\n");
+                      try {
+                        await navigator.clipboard.writeText(md || "");
+                        showToast("Thread copied as Markdown");
+                      } catch {
+                        showToast("Copy failed");
+                      }
+                    }}
+                  >
+                    <span className="material-symbols-outlined text-lg">
+                      content_copy
+                    </span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>Copy thread as Markdown</TooltipContent>
+              </Tooltip>
             </div>
           </header>
 
@@ -555,7 +745,7 @@ export default function ChatApp() {
             aria-relevant="additions"
           >
             {messages.length === 0 ? (
-              <div className="flex-1 flex flex-col items-center justify-center text-center max-w-xl mx-auto py-10 gap-6 sb-fade-in">
+              <div className="flex-1 flex flex-col items-center justify-center text-center max-w-5xl w-full mx-auto py-8 gap-5 sb-fade-in">
                 <div className="flex flex-col items-center gap-3">
                   <span className="inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-navy text-on-brand-navy shadow-lg ring-1 ring-white/10">
                     <BrandMark tone="on-brand" decorative className="h-9 w-9" />
@@ -568,7 +758,7 @@ export default function ChatApp() {
                     or pick a starter.
                   </p>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-2 gap-3 w-full">
                   {STARTERS.map((chip) => (
                     <button
                       key={chip.title}
@@ -595,11 +785,19 @@ export default function ChatApp() {
                 </div>
               </div>
             ) : (
-              <div className="flex flex-col gap-7 max-w-3xl w-full mx-auto pb-4">
+              <div className="flex flex-col gap-6 max-w-5xl w-full mx-auto pb-4">
                 {messages.map((message, index) => (
                   <div key={message.id} className="sb-rise">
                     <ResponseCard
                       message={message}
+                      userText={
+                        [...messages.slice(0, index)]
+                          .reverse()
+                          .find((item) => item.role === "user")?.content
+                      }
+                      hasAttachments={messages.some(
+                        (item) => (item.meta?.attachments?.length || 0) > 0,
+                      )}
                       showRegenerate={
                         message.role === "assistant" &&
                         index === messages.length - 1 &&
@@ -651,6 +849,38 @@ export default function ChatApp() {
                             )}`
                           : undefined
                       }
+                      downloadFormats={
+                        message.role === "assistant" &&
+                        message.meta?.document &&
+                        message.content &&
+                        !message.streaming
+                          ? DOCUMENT_FORMATS
+                          : undefined
+                      }
+                      onDownloadFormat={
+                        message.role === "assistant" &&
+                        message.meta?.document &&
+                        message.content &&
+                        !message.streaming
+                          ? (format) => {
+                              triggerDocumentDownload(message.content, format);
+                              showToast(
+                                `${documentFormatLabel(format)} document downloaded`,
+                              );
+                            }
+                          : undefined
+                      }
+                      onRetryAsDocument={
+                        message.role === "assistant" &&
+                        !message.streaming &&
+                        !message.meta?.document &&
+                        looksLikeFileRefusal(message.content) &&
+                        (message.meta?.route === "ollama" ||
+                          message.meta?.route === "unsloth" ||
+                          !message.meta?.route)
+                          ? () => void retryAsDocument(message.id)
+                          : undefined
+                      }
                     />
                   </div>
                 ))}
@@ -699,39 +929,35 @@ export default function ChatApp() {
 
         {paramsPanelOpen ? (
           <>
-            <div className="hidden xl:flex w-[19rem] shrink-0 min-h-0 sb-panel-in">
+            <div className="hidden xl:flex w-[17rem] shrink-0 min-h-0 sb-panel-in">
               <ModelParametersPanel
                 className="w-full h-full bg-light-surface/80 dark:bg-dark-surface/70 backdrop-blur-md"
                 onClose={() => setParamsPanelOpen(false)}
               />
             </div>
-            <div
-              className="xl:hidden absolute inset-0 z-30 flex justify-end bg-slate-900/40"
-              role="presentation"
-              onMouseDown={(event) => {
-                if (event.target === event.currentTarget) {
-                  setParamsPanelOpen(false);
-                }
-              }}
+            <Sheet
+              open={paramsPanelOpen && narrowPanels}
+              onOpenChange={(open) => setParamsPanelOpen(open)}
             >
-              <div
-                role="dialog"
-                aria-modal="true"
-                aria-label="Model settings and parameters"
-                className="w-full max-w-sm h-full shadow-xl outline-none sb-panel-in"
-              >
+              <SheetContent side="right" className="w-full p-0 sm:max-w-sm">
+                <SheetHeader className="sr-only">
+                  <SheetTitle>Model settings and parameters</SheetTitle>
+                  <SheetDescription>
+                    Adjust sampling and reply length for this chat.
+                  </SheetDescription>
+                </SheetHeader>
                 <ModelParametersPanel
                   className="h-full border-0"
                   onClose={() => setParamsPanelOpen(false)}
                 />
-              </div>
-            </div>
+              </SheetContent>
+            </Sheet>
           </>
         ) : null}
 
         {contextPanelOpen ? (
           <>
-            <div className="hidden xl:flex w-[19rem] shrink-0 min-h-0 sb-panel-in">
+            <div className="hidden xl:flex w-[17rem] shrink-0 min-h-0 sb-panel-in">
               <ContextPanel
                 token={token}
                 threadId={activeThreadId}
@@ -741,21 +967,17 @@ export default function ChatApp() {
                 onClose={() => setContextPanelOpen(false)}
               />
             </div>
-            <div
-              className="xl:hidden absolute inset-0 z-30 flex justify-end bg-slate-900/40"
-              role="presentation"
-              onMouseDown={(event) => {
-                if (event.target === event.currentTarget) {
-                  setContextPanelOpen(false);
-                }
-              }}
+            <Sheet
+              open={contextPanelOpen && narrowPanels}
+              onOpenChange={(open) => setContextPanelOpen(open)}
             >
-              <div
-                role="dialog"
-                aria-modal="true"
-                aria-label="Context used for this chat"
-                className="w-full max-w-sm h-full shadow-xl outline-none sb-panel-in"
-              >
+              <SheetContent side="right" className="w-full p-0 sm:max-w-sm">
+                <SheetHeader className="sr-only">
+                  <SheetTitle>Context used for this chat</SheetTitle>
+                  <SheetDescription>
+                    Tokens, dropped turns, and included documents.
+                  </SheetDescription>
+                </SheetHeader>
                 <ContextPanel
                   token={token}
                   threadId={activeThreadId}
@@ -764,135 +986,88 @@ export default function ChatApp() {
                   className="h-full border-0"
                   onClose={() => setContextPanelOpen(false)}
                 />
-              </div>
-            </div>
+              </SheetContent>
+            </Sheet>
           </>
         ) : null}
 
-        {mobileOpen ? (
-          <div
-            className="md:hidden absolute inset-0 z-40 flex bg-slate-900/40"
-            role="presentation"
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) setMobileOpen(false);
-            }}
+        <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
+          <SheetContent
+            side="left"
+            className="w-[min(100%,15.5rem)] p-0 sm:max-w-[15.5rem] md:hidden"
           >
-            <div className="w-[min(100%,18rem)] h-full shadow-xl sb-panel-in bg-light-background dark:bg-dark-background">
-              <ThreadSidebar {...threadProps} />
-            </div>
-          </div>
-        ) : null}
+            <SheetHeader className="sr-only">
+              <SheetTitle>Threads</SheetTitle>
+              <SheetDescription>Open a previous chat.</SheetDescription>
+            </SheetHeader>
+            <ThreadSidebar {...threadProps} />
+          </SheetContent>
+        </Sheet>
       </section>
 
-      {renameId ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setRenameId(null);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="rename-thread-title"
-            className="w-full max-w-md rounded-xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-xl overflow-hidden"
-          >
-            <header className="px-6 py-4 border-b border-light-outline-variant dark:border-dark-outline-variant">
-              <h2
-                id="rename-thread-title"
-                className="font-title text-headline-sm text-light-on-surface dark:text-dark-on-surface"
-              >
-                Rename chat
-              </h2>
-            </header>
-            <div className="p-6">
-              <input
-                autoFocus
-                className="w-full px-4 py-2.5 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low font-body text-body-md focus:outline-none focus:border-light-primary focus-visible:ring-2 focus-visible:ring-light-primary"
-                value={renameTitle}
-                onChange={(e) => setRenameTitle(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") setRenameId(null);
-                  if (e.key === "Enter" && renameId && renameTitle.trim()) {
-                    e.preventDefault();
-                    void renameThread(renameId, renameTitle).then(() =>
-                      setRenameId(null),
-                    );
-                  }
-                }}
-              />
-            </div>
-            <footer className="flex justify-end gap-2 px-6 py-4 border-t border-light-outline-variant dark:border-dark-outline-variant">
-              <button
-                type="button"
-                className="px-4 py-2 rounded-full font-label text-label-lg text-light-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-                onClick={() => setRenameId(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="px-5 py-2 rounded-full bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-label text-label-lg"
-                onClick={() => {
-                  if (!renameId) return;
-                  void renameThread(renameId, renameTitle).then(() =>
-                    setRenameId(null),
-                  );
-                }}
-              >
-                Save
-              </button>
-            </footer>
-          </div>
-        </div>
-      ) : null}
+      <Dialog
+        open={Boolean(renameId)}
+        onOpenChange={(open) => {
+          if (!open) setRenameId(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Rename chat</DialogTitle>
+            <DialogDescription>
+              Give this thread a name you will recognize in the sidebar.
+            </DialogDescription>
+          </DialogHeader>
+          <Input
+            autoFocus
+            value={renameTitle}
+            onChange={(e) => setRenameTitle(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && renameId && renameTitle.trim()) {
+                e.preventDefault();
+                void renameThread(renameId, renameTitle).then(() =>
+                  setRenameId(null),
+                );
+              }
+            }}
+          />
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              className="rounded-xl"
+              onClick={() => setRenameId(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              className="rounded-xl"
+              onClick={() => {
+                if (!renameId) return;
+                void renameThread(renameId, renameTitle).then(() =>
+                  setRenameId(null),
+                );
+              }}
+            >
+              Save
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
-      {deleteId ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setDeleteId(null);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="delete-thread-title"
-            className="w-full max-w-md rounded-xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shadow-xl overflow-hidden"
-          >
-            <header className="px-6 py-4 border-b border-light-outline-variant dark:border-dark-outline-variant">
-              <h2
-                id="delete-thread-title"
-                className="font-title text-headline-sm text-light-on-surface dark:text-dark-on-surface"
-              >
-                Delete chat?
-              </h2>
-              <p className="font-body text-body-sm text-light-on-surface-variant mt-1">
-                This cannot be undone.
-              </p>
-            </header>
-            <footer className="flex justify-end gap-2 px-6 py-4">
-              <button
-                type="button"
-                className="px-4 py-2 rounded-full font-label text-label-lg text-light-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-                onClick={() => setDeleteId(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="px-5 py-2 rounded-full bg-light-error text-light-on-error font-label text-label-lg hover:opacity-90"
-                onClick={() => {
-                  if (!deleteId) return;
-                  void deleteThread(deleteId).then(() => setDeleteId(null));
-                }}
-              >
-                Delete
-              </button>
-            </footer>
-          </div>
-        </div>
-      ) : null}
+      <ConfirmDialog
+        open={Boolean(deleteId)}
+        kind="chat-delete"
+        name={threads.find((thread) => thread.id === deleteId)?.title}
+        onOpenChange={(open) => {
+          if (!open) setDeleteId(null);
+        }}
+        onConfirm={() => {
+          if (!deleteId) return;
+          void deleteThread(deleteId).then(() => setDeleteId(null));
+        }}
+      />
     </>
   );
 }

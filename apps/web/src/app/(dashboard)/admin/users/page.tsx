@@ -3,8 +3,11 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Icon } from "@iconify/react";
-import BreadcrumbComp from "@/app/(dashboard)/layout/shared/breadcrumb/BreadcrumbComp";
+import AdminPageHeader from "../layout/AdminPageHeader";
 import CardBox from "@/components/shared/CardBox";
+import ConfirmDialog from "@/components/shared/ConfirmDialog";
+import DataTable, { type DataTableColumn } from "@/components/shared/DataTable";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +18,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -24,14 +33,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { Skeleton } from "@/components/ui/skeleton";
 import { apiFetch, isAdminRole, type AccountUser, type UserRole } from "@/lib/api";
 import {
   filterDirectoryUsers,
@@ -41,13 +43,9 @@ import {
   type DirectoryStatusFilter,
 } from "@/lib/adminUsers";
 import { adminErrorMessage } from "@/lib/adminErrors";
+import { ADMIN_USER_DIRECTORY_COLUMNS } from "@/lib/adminLayout";
 import { useApp } from "@/context/AppContext";
 import { useToast } from "@/context/ToastContext";
-
-const BCrumb = [
-  { to: "/admin", title: "Admin" },
-  { title: "Users" },
-];
 
 export default function AdminUsersPage() {
   const { user: me, token } = useApp();
@@ -63,26 +61,44 @@ export default function AdminUsersPage() {
   const [busy, setBusy] = useState(false);
   const [resetTarget, setResetTarget] = useState<AccountUser | null>(null);
   const [resetPassword, setResetPassword] = useState("");
+  const [createOpen, setCreateOpen] = useState(false);
+  const [confirm, setConfirm] = useState<{
+    kind: "user-disable" | "user-revoke";
+    user: AccountUser;
+  } | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const canMutate = isAdminRole(me?.role);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    const res = await apiFetch("/admin/users", token);
-    if (!res.ok) {
-      setLoadError(await adminErrorMessage(res, "Could not load users."));
-      return;
+  const load = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await apiFetch("/admin/users", token, { signal });
+      if (signal?.aborted) return;
+      if (!res.ok) {
+        setLoadError(await adminErrorMessage(res, "Could not load users."));
+        setLoaded(true);
+        return;
+      }
+      const body = await res.json();
+      if (signal?.aborted) return;
+      const rows = (body.data || []) as AccountUser[];
+      setUsers(rows);
+      setSessionCounts(
+        Object.fromEntries(rows.map((row) => [row.id, Number(row.session_count || 0)])),
+      );
+      setLoadError(null);
+      setLoaded(true);
+    } catch {
+      if (signal?.aborted) return;
+      setLoadError("Could not load users.");
+      setLoaded(true);
     }
-    const body = await res.json();
-    const rows = (body.data || []) as AccountUser[];
-    setUsers(rows);
-    setSessionCounts(
-      Object.fromEntries(rows.map((row) => [row.id, Number(row.session_count || 0)])),
-    );
-    setLoadError(null);
   }, [token]);
 
   useEffect(() => {
-    void load();
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
   }, [load]);
 
   const visible = useMemo(
@@ -97,6 +113,135 @@ export default function AdminUsersPage() {
 
   const hasFilters =
     query.trim().length > 0 || roleFilter !== "all" || statusFilter !== "all";
+
+  const columns = useMemo<DataTableColumn<AccountUser>[]>(
+    () => [
+      {
+        id: "username",
+        header: ADMIN_USER_DIRECTORY_COLUMNS[0],
+        sortValue: (row) => row.username,
+        cell: (row) => (
+          <span className="font-medium text-dark dark:text-white">{row.username}</span>
+        ),
+      },
+      {
+        id: "role",
+        header: ADMIN_USER_DIRECTORY_COLUMNS[1],
+        sortValue: (row) => row.role || "user",
+        cell: (row) => {
+          const lastAdmin = isLastActiveAdmin(users, row);
+          if (!canMutate) return roleBadge(row.role);
+          return (
+            <Select
+              value={row.role || "user"}
+              disabled={lastAdmin}
+              onValueChange={(value) => void patchUser(row.id, { role: value })}
+            >
+              <SelectTrigger className="w-[106px] h-8 rounded-lg text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="user">user</SelectItem>
+                <SelectItem value="operator">operator</SelectItem>
+                <SelectItem value="admin">admin</SelectItem>
+              </SelectContent>
+            </Select>
+          );
+        },
+      },
+      {
+        id: "status",
+        header: ADMIN_USER_DIRECTORY_COLUMNS[2],
+        sortValue: (row) => (row.is_active === false ? "Disabled" : "Active"),
+        cell: (row) =>
+          row.is_active === false ? (
+            <Badge variant="lightError">Disabled</Badge>
+          ) : (
+            <Badge variant="lightSuccess">Active</Badge>
+          ),
+      },
+      {
+        id: "lastLogin",
+        header: ADMIN_USER_DIRECTORY_COLUMNS[3],
+        sortValue: (row) => row.last_login_at,
+        cell: (row) => (
+          <span className="text-xs text-darklink tabular-nums">
+            {formatWhen(row.last_login_at)}
+          </span>
+        ),
+      },
+      {
+        id: "sessions",
+        header: ADMIN_USER_DIRECTORY_COLUMNS[4],
+        align: "end",
+        sortValue: (row) => sessionCounts[row.id] ?? 0,
+        cell: (row) => sessionCounts[row.id] ?? 0,
+      },
+      {
+        id: "actions",
+        header: ADMIN_USER_DIRECTORY_COLUMNS[5],
+        sortable: false,
+        align: "end",
+        cell: (row) => {
+          const lastAdmin = isLastActiveAdmin(users, row);
+          return (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghostprimary"
+                  size="sm"
+                  className="px-2 h-8 rounded-lg text-xs"
+                  aria-label={`Actions for ${row.username}`}
+                >
+                  Actions
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem asChild>
+                  <Link href={`/admin/usage?user=${encodeURIComponent(row.id)}`}>
+                    Usage
+                  </Link>
+                </DropdownMenuItem>
+                {canMutate ? (
+                  <>
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        setResetTarget(row);
+                        setResetPassword("");
+                      }}
+                    >
+                      Reset password
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        setConfirm({ kind: "user-revoke", user: row })
+                      }
+                    >
+                      Revoke sessions
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={lastAdmin && row.is_active !== false}
+                      onSelect={() => {
+                        if (row.is_active === false) {
+                          void patchUser(row.id, { is_active: true });
+                          return;
+                        }
+                        setConfirm({ kind: "user-disable", user: row });
+                      }}
+                    >
+                      {row.is_active === false ? "Activate" : "Disable"}
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          );
+        },
+      },
+    ],
+    [canMutate, load, sessionCounts, token, users],
+  );
 
   async function onCreate(event: FormEvent) {
     event.preventDefault();
@@ -115,6 +260,7 @@ export default function AdminUsersPage() {
       setUsername("");
       setPassword("");
       setRole("user");
+      setCreateOpen(false);
       showToast("User created");
       await load();
     } catch {
@@ -184,100 +330,49 @@ export default function AdminUsersPage() {
   }
 
   return (
-    <div className="min-w-0">
-      <BreadcrumbComp
+    <div className="min-w-0 flex flex-col gap-4">
+      <AdminPageHeader
         title="Users"
         subtitle="Manage accounts, roles, active sessions, and password resets."
-        items={BCrumb}
         actions={
-          <Badge variant="lightInfo" className="tabular-nums">
-            {users.length} {users.length === 1 ? "account" : "accounts"}
-          </Badge>
+          <>
+            <Badge variant="lightInfo" className="tabular-nums">
+              {users.length} {users.length === 1 ? "account" : "accounts"}
+            </Badge>
+            {canMutate ? (
+              <Button
+                type="button"
+                size="sm"
+                className="rounded-xl"
+                onClick={() => setCreateOpen(true)}
+              >
+                <Icon icon="solar:user-plus-outline" height={16} />
+                Create user
+              </Button>
+            ) : null}
+          </>
         }
       />
 
-      <div className="flex flex-col gap-6 min-w-0">
-        {loadError ? (
-          <p className="rounded-xl border border-error/40 bg-lighterror/40 px-4 py-3 text-sm text-error">
-            {loadError}
-          </p>
-        ) : null}
-        {canMutate ? (
-          <CardBox className="border border-border/60 min-w-0">
-            <h5 className="card-title">Create user</h5>
-            <p className="text-sm text-darklink mt-1 mb-5">
-              Public signup is disabled. Admins create accounts and assign roles.
-            </p>
-            <form onSubmit={onCreate} className="flex flex-col gap-5">
-              <div className="grid gap-4 md:grid-cols-3">
-                <div>
-                  <Label htmlFor="new-username">Username</Label>
-                  <Input
-                    id="new-username"
-                    className="mt-2"
-                    placeholder="username"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    disabled={busy}
-                    required
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="new-password">Password</Label>
-                  <Input
-                    id="new-password"
-                    className="mt-2"
-                    type="password"
-                    placeholder="Min 8 characters"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    disabled={busy}
-                    required
-                    minLength={8}
-                  />
-                </div>
-                <div>
-                  <Label>Role</Label>
-                  <Select
-                    value={role}
-                    onValueChange={(value) => setRole(value as UserRole)}
-                    disabled={busy}
-                  >
-                    <SelectTrigger className="mt-2 w-full rounded-xl">
-                      <SelectValue placeholder="Select role" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="user">user</SelectItem>
-                      <SelectItem value="operator">operator</SelectItem>
-                      <SelectItem value="admin">admin</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-              <div>
-                <Button type="submit" className="rounded-xl" disabled={busy}>
-                  <Icon icon="solar:user-plus-outline" height={18} />
-                  {busy ? "Creating…" : "Create user"}
-                </Button>
-              </div>
-            </form>
-          </CardBox>
-        ) : (
-          <CardBox className="border border-border/60">
-            <div className="flex items-center gap-2.5 text-sm text-darklink">
-              <Icon icon="solar:info-circle-linear" height={18} className="shrink-0" />
-              <span>
-                Operators can view users; only admins can create, reset passwords,
-                revoke sessions, or change roles.
-              </span>
-            </div>
-          </CardBox>
-        )}
+      {!canMutate ? (
+        <Alert variant="lightinfo">
+          <AlertDescription>
+            Operators can view users. Admins create accounts, reset passwords, revoke sessions, and change roles.
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
-        <CardBox className="border border-border/60 min-w-0">
-          <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
+      <div className="flex flex-col gap-3 min-w-0">
+        {loadError ? (
+          <Alert variant="lighterror">
+            <AlertDescription>{loadError}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        <CardBox className="min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
             <div className="flex items-center gap-2.5">
-              <h5 className="card-title">Directory</h5>
+              <h2 className="font-title text-title-md">Directory</h2>
               <Badge variant="lightSecondary" className="tabular-nums">
                 {visible.length} of {users.length}
               </Badge>
@@ -322,156 +417,41 @@ export default function AdminUsersPage() {
             </div>
           </div>
 
-          {visible.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-border py-12 px-4 text-center">
-              <p className="text-sm font-medium text-dark dark:text-white">
-                No matching accounts
-              </p>
-              <p className="text-xs text-darklink mt-1">
-                {hasFilters
-                  ? "Try clearing your search or role/status filters."
-                  : "Create an account above to get started."}
-              </p>
-              {hasFilters ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="mt-4 rounded-xl"
-                  onClick={() => {
-                    setQuery("");
-                    setRoleFilter("all");
-                    setStatusFilter("all");
-                  }}
-                >
-                  Clear filters
-                </Button>
-              ) : null}
+          {!loaded && !loadError ? (
+            <div className="flex flex-col gap-2 py-2">
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
             </div>
           ) : (
-            <div className="overflow-x-auto -mx-2 px-2">
-              <Table className="[&_th]:px-2 [&_td]:px-2">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Username</TableHead>
-                    <TableHead>Role</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Created</TableHead>
-                    <TableHead>Last login</TableHead>
-                    <TableHead className="text-right">Sessions</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {visible.map((row) => {
-                    const lastAdmin = isLastActiveAdmin(users, row);
-                    return (
-                      <TableRow key={row.id}>
-                        <TableCell className="font-medium text-dark dark:text-white">
-                          {row.username}
-                        </TableCell>
-                        <TableCell>
-                          {canMutate ? (
-                            <Select
-                              value={row.role || "user"}
-                              disabled={lastAdmin}
-                              onValueChange={(value) =>
-                                void patchUser(row.id, { role: value })
-                              }
-                            >
-                              <SelectTrigger className="w-[106px] h-8 rounded-lg text-xs">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="user">user</SelectItem>
-                                <SelectItem value="operator">operator</SelectItem>
-                                <SelectItem value="admin">admin</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          ) : (
-                            roleBadge(row.role)
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          {row.is_active === false ? (
-                            <Badge variant="lightError">Disabled</Badge>
-                          ) : (
-                            <Badge variant="lightSuccess">Active</Badge>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-xs text-darklink tabular-nums">
-                          {formatWhen(row.created_at)}
-                        </TableCell>
-                        <TableCell className="text-xs text-darklink tabular-nums">
-                          {formatWhen(row.last_login_at)}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {sessionCounts[row.id] ?? 0}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="inline-flex items-center justify-end gap-0.5 whitespace-nowrap">
-                            <Button
-                              type="button"
-                              variant="ghostprimary"
-                              size="sm"
-                              className="px-2 h-8 rounded-lg text-xs"
-                              asChild
-                            >
-                              <Link href={`/admin/usage?user=${encodeURIComponent(row.id)}`}>
-                                Usage
-                              </Link>
-                            </Button>
-                            {canMutate ? (
-                              <>
-                                <Button
-                                  type="button"
-                                  variant="ghostprimary"
-                                  size="sm"
-                                  className="px-2 h-8 rounded-lg text-xs"
-                                  onClick={() => {
-                                    setResetTarget(row);
-                                    setResetPassword("");
-                                  }}
-                                >
-                                  Reset
-                                </Button>
-                                <Button
-                                  type="button"
-                                  variant="ghostprimary"
-                                  size="sm"
-                                  className="px-2 h-8 rounded-lg text-xs"
-                                  onClick={() => void revokeSessions(row.id)}
-                                >
-                                  Revoke
-                                </Button>
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  className={
-                                    row.is_active === false
-                                      ? "px-2 h-8 rounded-lg text-xs text-success hover:bg-lightsuccess hover:text-success"
-                                      : "px-2 h-8 rounded-lg text-xs text-error hover:bg-lighterror hover:text-error"
-                                  }
-                                  disabled={lastAdmin && row.is_active !== false}
-                                  onClick={() =>
-                                    void patchUser(row.id, {
-                                      is_active: row.is_active === false,
-                                    })
-                                  }
-                                >
-                                  {row.is_active === false ? "Activate" : "Disable"}
-                                </Button>
-                              </>
-                            ) : null}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </div>
+            <DataTable
+              rows={visible}
+              columns={columns}
+              getRowId={(row) => row.id}
+              emptyTitle="No matching accounts"
+              emptyDescription={
+                hasFilters
+                  ? "Try clearing your search or role/status filters."
+                  : "Create an account to get started."
+              }
+              emptyAction={
+                hasFilters ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="rounded-xl"
+                    onClick={() => {
+                      setQuery("");
+                      setRoleFilter("all");
+                      setStatusFilter("all");
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                ) : null
+              }
+            />
           )}
         </CardBox>
       </div>
@@ -526,6 +506,97 @@ export default function AdminUsersPage() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent>
+          <form onSubmit={onCreate}>
+            <DialogHeader>
+              <DialogTitle>Create user</DialogTitle>
+              <DialogDescription>
+                Public signup is disabled. Admins create accounts and assign roles.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="mt-4 grid gap-3">
+              <div>
+                <Label htmlFor="new-username">Username</Label>
+                <Input
+                  id="new-username"
+                  className="mt-1.5"
+                  placeholder="username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  disabled={busy}
+                  required
+                />
+              </div>
+              <div>
+                <Label htmlFor="new-password">Password</Label>
+                <Input
+                  id="new-password"
+                  className="mt-1.5"
+                  type="password"
+                  placeholder="Min 8 characters"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  disabled={busy}
+                  required
+                  minLength={8}
+                />
+              </div>
+              <div>
+                <Label>Role</Label>
+                <Select
+                  value={role}
+                  onValueChange={(value) => setRole(value as UserRole)}
+                  disabled={busy}
+                >
+                  <SelectTrigger className="mt-1.5 w-full rounded-xl">
+                    <SelectValue placeholder="Select role" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="user">user</SelectItem>
+                    <SelectItem value="operator">operator</SelectItem>
+                    <SelectItem value="admin">admin</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <DialogFooter className="mt-6 gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="rounded-xl"
+                onClick={() => setCreateOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" className="rounded-xl" disabled={busy}>
+                <Icon icon="solar:user-plus-outline" height={18} />
+                {busy ? "Creating…" : "Create user"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(confirm)}
+        kind={confirm?.kind || "user-disable"}
+        name={confirm?.user.username}
+        onOpenChange={(open) => {
+          if (!open) setConfirm(null);
+        }}
+        onConfirm={() => {
+          if (!confirm) return;
+          if (confirm.kind === "user-revoke") {
+            void revokeSessions(confirm.user.id).then(() => setConfirm(null));
+            return;
+          }
+          void patchUser(confirm.user.id, { is_active: false }).then(() =>
+            setConfirm(null),
+          );
+        }}
+      />
     </div>
   );
 }

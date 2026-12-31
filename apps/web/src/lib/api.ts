@@ -24,11 +24,19 @@ export type AuditRow = {
   username?: string;
   user_id?: string;
   route?: string;
+  requested_route?: string;
   model?: string;
   success?: boolean;
   latency_ms?: number;
   error?: string;
   prompt?: string;
+  score?: number;
+  threshold?: number;
+  reasons?: string[];
+  fallback?: boolean;
+  fallback_reason?: string;
+  force_cloud?: boolean;
+  escalation_skipped?: string;
 };
 
 export function isOpsRole(role: string | undefined): boolean {
@@ -51,7 +59,7 @@ export const DEFAULT_ROUTING: RoutingSettings = {
   route: "auto",
   profile: "chat",
   temperature: 0.4,
-  max_completion_tokens: 128,
+  max_completion_tokens: 512,
   sampling_override: false,
 };
 

@@ -34,7 +34,7 @@ function RailItem({
   hasPopup,
 }: RailItemProps) {
   const className = cn(
-    "group relative flex flex-col items-center justify-center gap-1 w-14 h-14 rounded-2xl transition-all duration-200",
+    "group relative flex flex-col items-center justify-center gap-0.5 w-14 h-12 rounded-2xl transition-all duration-200",
     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40",
     active
       ? "bg-white/15 text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.12)]"
@@ -87,13 +87,13 @@ export default function AppRail() {
     status,
     routing,
     routingOpen,
-    setSettingsOpen,
     setRoutingOpen,
     setParamsPanelOpen,
   } = useApp();
 
   const onChat = pathname === "/";
   const onUsage = pathname.startsWith("/usage");
+  const onProfile = pathname.startsWith("/profile");
   const showAdmin = isOpsRole(user?.role);
   const healthBad =
     statusLabel === "unreachable" ||
@@ -154,32 +154,48 @@ export default function AppRail() {
               active={pathname.startsWith("/admin")}
             />
           ) : null}
+          <RailItem
+            href="/profile"
+            label="Profile"
+            icon="person"
+            active={onProfile}
+          />
         </nav>
       </div>
 
-      <div className="flex flex-col items-center gap-1.5">
-        <ColorThemePicker variant="rail" side="right" align="end" />
-        <RailItem
-          label={theme === "dark" ? "Light" : "Dark"}
-          icon={theme === "dark" ? "light_mode" : "dark_mode"}
-          onClick={() =>
-            setTheme((prev) => (prev === "light" ? "dark" : "light"))
-          }
-        />
-        <button
-          type="button"
-          aria-label="Account"
-          title={user?.username || "Account"}
-          onClick={() => setSettingsOpen(true)}
-          className="mt-1 flex flex-col items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-2xl"
+      <div className="flex flex-col items-center gap-2">
+        <div
+          className="flex flex-col items-center gap-1 rounded-2xl bg-white/8 p-1"
+          role="group"
+          aria-label="Appearance"
         >
-          <span className="inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-white/15 font-label text-label-md ring-1 ring-white/15">
+          <ColorThemePicker variant="rail" side="right" align="end" />
+          <RailItem
+            label={theme === "dark" ? "Light" : "Dark"}
+            icon={theme === "dark" ? "light_mode" : "dark_mode"}
+            onClick={() =>
+              setTheme((prev) => (prev === "light" ? "dark" : "light"))
+            }
+          />
+        </div>
+        <Link
+          href="/profile"
+          aria-label={`Profile: ${user?.username || "Account"}`}
+          title={user?.username || "Profile"}
+          className="mt-0.5 flex flex-col items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-2xl"
+        >
+          <span
+            className={cn(
+              "inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-white/15 font-label text-label-md ring-1 ring-white/15",
+              onProfile && "ring-2 ring-white/50",
+            )}
+          >
             {(user?.username || "?").slice(0, 1).toUpperCase()}
           </span>
           <span className="font-label text-[10px] uppercase tracking-wide text-white/60 max-w-[3.5rem] truncate">
             {user?.username}
           </span>
-        </button>
+        </Link>
         <p className="sr-only">
           Status {statusLabel}. Local {localRuntimeUp(status) ? "up" : "down"}. Cloud{" "}
           {status?.cloud.up ? "up" : "down"}.

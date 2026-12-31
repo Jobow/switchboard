@@ -4,8 +4,6 @@ import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useApp } from "@/context/AppContext";
 import { isOpsRole } from "@/lib/api";
-import AdminHeader from "./layout/AdminHeader";
-import AdminSidebar from "./layout/AdminSidebar";
 
 export default function AdminLayout({
   children,
@@ -24,28 +22,16 @@ export default function AdminLayout({
 
   if (!authReady || !user || !isOpsRole(user.role)) {
     return (
-      <div className="flex-1 flex items-center justify-center text-sm text-darklink">
+      <div className="flex-1 flex items-center justify-center text-sm text-light-on-surface-variant">
         Checking access…
       </div>
     );
   }
 
   return (
-    <div className="flex h-dvh w-full min-h-0 bg-lightgray dark:bg-dark">
-      <aside
-        className="hidden xl:flex w-[264px] shrink-0 border-e border-border"
-        aria-label="Admin sidebar"
-      >
-        <div className="w-full">
-          <AdminSidebar />
-        </div>
-      </aside>
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        <AdminHeader />
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8">{children}</div>
-        </div>
+    <div className="flex-1 min-h-0 overflow-y-auto">
+      <div className="w-full px-5 sm:px-8 pt-4 pb-8 flex flex-col gap-4">
+        {children}
       </div>
     </div>
   );

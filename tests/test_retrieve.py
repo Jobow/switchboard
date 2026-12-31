@@ -98,3 +98,91 @@ def test_select_chunks_keeps_a_chunk_from_each_attachment() -> None:
     assert "cv.pdf" in filenames
     assert "job.pdf" in filenames
     assert len(selected) == 3
+
+
+def test_select_chunks_covers_cv_in_order_for_pdf_follow_up() -> None:
+    """A PDF follow-up must keep early CV sections, not only similar later chunks."""
+    from switchboard.context.retrieve import select_chunks_for_rewrite
+
+    chunks = [
+        {
+            "id": f"cv-{i}",
+            "attachment_id": "cv",
+            "filename": "job_cv.pdf",
+            "text": f"CV_SECTION_{i}",
+            "token_estimate": 8,
+            "embedding": [0.0, 1.0] if i >= 6 else [1.0, 0.0],
+            "chunk_index": i,
+        }
+        for i in range(10)
+    ] + [
+        {
+            "id": "job-0",
+            "attachment_id": "job",
+            "filename": "job.pdf",
+            "text": "Application Manager",
+            "token_estimate": 6,
+            "embedding": [0.2, 0.8],
+            "chunk_index": 0,
+        }
+    ]
+    selected = select_chunks_for_rewrite([0.0, 1.0], chunks, top_k=6)
+    texts = [row.text for row in selected]
+    filenames = {row.filename for row in selected}
+    assert "job.pdf" in filenames
+    assert "CV_SECTION_0" in texts
+    assert "CV_SECTION_1" in texts
+    assert "CV_SECTION_9" in texts
+    assert len(selected) == 6
+
+
+def test_select_chunks_for_rewrite_keeps_end_of_each_attachment() -> None:
+    """A shorter second file must keep its closing chunk, not only its start."""
+    from switchboard.context.retrieve import select_chunks_for_rewrite
+
+    chunks = [
+        {
+            "id": f"cv-{i}",
+            "attachment_id": "cv",
+            "filename": "cv.pdf",
+            "text": f"CV_SECTION_{i}",
+            "token_estimate": 8,
+            "embedding": [0.0, 1.0],
+            "chunk_index": i,
+        }
+        for i in range(8)
+    ] + [
+        {
+            "id": "job-0",
+            "attachment_id": "job",
+            "filename": "job.pdf",
+            "text": "JOB_START Application Manager",
+            "token_estimate": 6,
+            "embedding": [0.2, 0.8],
+            "chunk_index": 0,
+        },
+        {
+            "id": "job-1",
+            "attachment_id": "job",
+            "filename": "job.pdf",
+            "text": "JOB_MID Power BI",
+            "token_estimate": 6,
+            "embedding": [0.3, 0.7],
+            "chunk_index": 1,
+        },
+        {
+            "id": "job-2",
+            "attachment_id": "job",
+            "filename": "job.pdf",
+            "text": "JOB_END closing requirements",
+            "token_estimate": 6,
+            "embedding": [0.4, 0.6],
+            "chunk_index": 2,
+        },
+    ]
+    selected = select_chunks_for_rewrite([0.0, 1.0], chunks, top_k=6)
+    texts = [row.text for row in selected]
+    assert "CV_SECTION_0" in texts
+    assert "CV_SECTION_7" in texts
+    assert "JOB_START Application Manager" in texts
+    assert "JOB_END closing requirements" in texts

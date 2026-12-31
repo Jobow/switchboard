@@ -170,6 +170,7 @@ def test_estimate_num_ctx_scales_with_prompt() -> None:
     assert ollama._estimate_num_ctx(short, max_completion_tokens=64) == 512
     long = [{"role": "user", "content": "x" * 5000}]
     assert ollama._estimate_num_ctx(long, max_completion_tokens=128) == 2048
+    assert ollama._estimate_num_ctx(short, max_completion_tokens=2048) == 4096
 
 
 def test_chat_stream_sends_keep_alive_and_num_ctx() -> None:

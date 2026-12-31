@@ -5,9 +5,18 @@ import ChatMarkdown from "@/components/apps/chat/ChatMarkdown";
 import type { ChatMessage } from "@/components/chat/types";
 import { attachmentIcon } from "@/lib/attachments";
 import {
+  DOCUMENT_FORMATS,
   documentFormatLabel,
+  looksIncompleteDocument,
   parseDocumentFormat,
+  type DocumentFormatId,
 } from "@/lib/documents";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   formatElapsed,
   formatLatency,
@@ -18,17 +27,28 @@ import BrandMark from "@/components/shared/BrandMark";
 import { formatRouteExplain } from "@/lib/routeExplain";
 import { responseRouteLabel } from "@/lib/routeChoice";
 import { isReplyTruncated } from "@/lib/replyLength";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
 
 type Props = {
   message: ChatMessage;
   showRegenerate?: boolean;
   cloudAvailable?: boolean;
+  hasAttachments?: boolean;
+  userText?: string;
   onCopy: (content: string) => void;
   onRegenerate?: () => void;
   onForceCloud?: () => void;
   onMakeLonger?: () => void;
   onDownload?: () => void;
   downloadLabel?: string;
+  downloadFormats?: { id: DocumentFormatId; label: string }[];
+  onDownloadFormat?: (format: DocumentFormatId) => void;
+  onRetryAsDocument?: () => void;
 };
 
 function looksLikeMarkdown(content: string): boolean {
@@ -62,12 +82,17 @@ export default function ResponseCard({
   message,
   showRegenerate,
   cloudAvailable,
+  hasAttachments,
+  userText,
   onCopy,
   onRegenerate,
   onForceCloud,
   onMakeLonger,
   onDownload,
   downloadLabel,
+  downloadFormats,
+  onDownloadFormat,
+  onRetryAsDocument,
 }: Props) {
   const isUser = message.role === "user";
   const liveElapsedMs = useLiveElapsed(
@@ -81,6 +106,20 @@ export default function ResponseCard({
   const phase = message.phase || (message.streaming ? "thinking" : undefined);
   const explainLabel = formatRouteExplain(message.meta?.explain);
   const truncated = isReplyTruncated(message.meta, message.streaming);
+  const incompleteDocument =
+    !message.streaming &&
+    looksIncompleteDocument(message.content, {
+      ...message.meta,
+      hasAttachments,
+      userText,
+      error: message.error,
+    });
+  const thinkingLive = Boolean(message.streaming && phase === "thinking");
+  const [thinkingOpen, setThinkingOpen] = useState(thinkingLive);
+
+  useEffect(() => {
+    if (thinkingLive) setThinkingOpen(true);
+  }, [thinkingLive]);
   const showForceCloud =
     Boolean(onForceCloud) &&
     Boolean(cloudAvailable) &&
@@ -167,6 +206,7 @@ export default function ResponseCard({
     phase,
     Boolean(message.streaming),
     message.waitMs,
+    message.meta?.route,
   );
 
   return (
@@ -197,31 +237,40 @@ export default function ResponseCard({
       <div className="pl-8 flex flex-col gap-3 min-w-0">
         <div className="rounded-2xl border border-light-outline-variant/50 dark:border-dark-outline-variant/50 bg-light-surface/80 dark:bg-dark-surface/70 px-4 py-3 flex flex-col gap-3">
         {thinking || (message.streaming && phase === "thinking") ? (
-          <details
-            className="rounded-xl border border-light-outline-variant/40 dark:border-dark-outline-variant/40 bg-light-surface-container/60 dark:bg-dark-surface-container/40 px-3 py-2"
-            open={message.streaming && phase === "thinking"}
+          <Accordion
+            type="single"
+            collapsible
+            value={thinkingOpen ? "thinking" : ""}
+            onValueChange={(value) => setThinkingOpen(value === "thinking")}
+            className="rounded-xl border border-light-outline-variant/40 dark:border-dark-outline-variant/40 bg-light-surface-container/60 dark:bg-dark-surface-container/40 px-3"
           >
-            <summary className="cursor-pointer list-none font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant flex items-center gap-2">
-              <span
-                className={`material-symbols-outlined text-base ${
-                  message.streaming && phase === "thinking" ? "animate-pulse" : ""
-                }`}
-                aria-hidden
-              >
-                psychology
-              </span>
-              <span>
-                {message.streaming && phase === "thinking"
-                  ? `Thinking… ${formatElapsed(liveElapsedMs)}`
-                  : "Thinking"}
-              </span>
-            </summary>
-            {thinking ? (
-              <pre className="mt-2 whitespace-pre-wrap font-code text-code-sm text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed">
-                {thinking}
-              </pre>
-            ) : null}
-          </details>
+            <AccordionItem value="thinking" className="border-b-0">
+              <AccordionTrigger className="py-2 font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <span className="inline-flex items-center gap-2">
+                  <span
+                    className={`material-symbols-outlined text-base ${
+                      message.streaming && phase === "thinking" ? "animate-pulse" : ""
+                    }`}
+                    aria-hidden
+                  >
+                    psychology
+                  </span>
+                  <span>
+                    {message.streaming && phase === "thinking"
+                      ? `Thinking… ${formatElapsed(liveElapsedMs)}`
+                      : "Thinking"}
+                  </span>
+                </span>
+              </AccordionTrigger>
+              <AccordionContent>
+                {thinking ? (
+                  <pre className="whitespace-pre-wrap font-code text-code-sm text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed">
+                    {thinking}
+                  </pre>
+                ) : null}
+              </AccordionContent>
+            </AccordionItem>
+          </Accordion>
         ) : null}
 
         {message.content ? (
@@ -297,11 +346,30 @@ export default function ResponseCard({
         ) : null}
 
         {explainLabel && !message.streaming ? (
-          <details className="font-code text-code-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-            <summary className="cursor-pointer list-none hover:underline">
-              {explainLabel}
-            </summary>
-          </details>
+          <p className="font-code text-code-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            {explainLabel}
+          </p>
+        ) : null}
+
+        {incompleteDocument ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning-container/80 bg-warning-container/40 px-3 py-2"
+          >
+            <p className="font-body text-body-sm text-light-on-surface dark:text-dark-on-surface">
+              This reply looks incomplete — it restated the file, repeated sections, used placeholders, or cut the draft short.
+            </p>
+            {showRegenerate && onRegenerate ? (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-brand-navy text-on-brand-navy font-label text-label-sm hover:brightness-110"
+                onClick={onRegenerate}
+              >
+                {message.meta?.document ? "Retry document" : "Retry"}
+              </button>
+            ) : null}
+          </div>
         ) : null}
 
         {truncated && !message.streaming ? (
@@ -354,6 +422,43 @@ export default function ResponseCard({
                     download
                   </span>
                   {downloadLabel || "Download"}
+                </button>
+              ) : null}
+              {onDownload && onDownloadFormat ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm"
+                    >
+                      Other formats
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start">
+                    {(downloadFormats || DOCUMENT_FORMATS).map((item) => (
+                      <DropdownMenuItem
+                        key={item.id}
+                        onSelect={() => onDownloadFormat(item.id)}
+                      >
+                        {item.label}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : null}
+              {onRetryAsDocument ? (
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container font-label text-label-sm"
+                  onClick={onRetryAsDocument}
+                >
+                  <span
+                    className="material-symbols-outlined text-sm"
+                    aria-hidden
+                  >
+                    description
+                  </span>
+                  Retry as document
                 </button>
               ) : null}
               {showRegenerate && onRegenerate ? (
