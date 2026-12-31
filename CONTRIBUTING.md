@@ -4,9 +4,9 @@ Thanks for taking an interest. Small, focused PRs are easiest to review.
 
 ## Before you start
 
-1. Read the [README](README.md).
+1. Read the [README](README.md) and the [documentation index](docs/README.md).
 2. Open an issue for larger changes so we can align on design first.
-3. Never commit secrets (`.env`, API keys, tokens, passwords, real audit/run logs). Do not commit `docs/` (local-only).
+3. Never commit secrets (`.env`, API keys, tokens, passwords, real audit/run logs). Do not commit LinkedIn drafts, `docs/media/`, or local operator notes (`docs/HOST_SETUP.md`, `docs/TEAM_RUNBOOK.md`).
 
 ## Dev setup
 

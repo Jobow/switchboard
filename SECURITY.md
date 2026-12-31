@@ -1,5 +1,7 @@
 # Security Policy
 
+Operator docs: [docs/README.md](docs/README.md), [team sharing](docs/TEAM.md), [configuration](docs/CONFIGURATION.md).
+
 ## Supported versions
 
 | Version | Supported |
@@ -34,3 +36,5 @@ Switchboard is designed for **trusted private-network / lab** use, not as a hard
 - Rate limits (`[rate_limit]`) reduce abuse on a shared host, including login — they are not a full WAF.
 - `GET /ready` pings MariaDB when configured and requires at least one local runtime (Ollama or Unsloth). Compose healthchecks use `GET /health`.
 - Cloud keys (`SWITCHBOARD_CLOUD_API_KEY`) grant billed API access — treat them like production secrets.
+- This host runs 4 local slots. Slot overflow to cloud does not change auth: teammates still need a session or bearer token.
+- Teammates use `http://<host-ip>:3000`. Keep `:8080` on the private network with the UI.

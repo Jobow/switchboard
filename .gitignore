@@ -1,11 +1,17 @@
 .env
 .ecc/
 
-# Local / private docs (LinkedIn drafts, media, runbooks) — never push
-docs/
+# Private local notes and marketing — never push
+docs/media/
+docs/LINKEDIN_ARTICLE.md
+docs/LINKEDIN_POST.md
+docs/HOST_SETUP.md
+docs/TEAM_RUNBOOK.md
+docs/*.drawio
 .venv/
 .venv-unsloth/
 unsloth_compiled_cache/
+node_modules/
 apps/web/node_modules/
 apps/web/.next/
 apps/web/.env.local
@@ -30,6 +36,5 @@ apps/web/test-results/
 apps/web/playwright-report/
 apps/web/blob-report/
 !data/checkpoints/.gitkeep
-!data/datasets/.gitkeep
 !data/runs/.gitkeep
 !data/audit/.gitkeep

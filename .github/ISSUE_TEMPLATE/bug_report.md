@@ -21,6 +21,7 @@ labels: bug
 - Python / uv:
 - Ollama version / model:
 - How you ran the stack (`dev-stack` / Compose / CLI only):
+- Docs followed (`README.md` / `docs/INSTALL.md`):
 
 ## Logs / screenshots
 
